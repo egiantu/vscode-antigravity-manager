@@ -1,0 +1,170 @@
+{
+  "name": "vscode-antigravity-manager",
+  "displayName": "Antigravity Conversations & Projects Manager",
+  "description": "Esplora e gestisci le conversazioni (brain, transcript.jsonl, artefatti) e i progetti di Google Antigravity direttamente in VS Code.",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:antigravityConversations",
+    "onView:antigravityProjects",
+    "onCommand:antigravityManager.searchConversations"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "antigravity-explorer",
+          "title": "Antigravity Manager",
+          "icon": "$(hubot)"
+        }
+      ]
+    },
+    "views": {
+      "antigravity-explorer": [
+        {
+          "id": "antigravityConversations",
+          "name": "Conversations (Brain)"
+        },
+        {
+          "id": "antigravityProjects",
+          "name": "Projects & Workspaces"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "antigravityManager.refreshConversations",
+        "title": "Refresh Conversations",
+        "category": "Antigravity",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "antigravityManager.refreshProjects",
+        "title": "Refresh Projects",
+        "category": "Antigravity",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "antigravityManager.openConversationWebview",
+        "title": "Open Conversation Viewer",
+        "category": "Antigravity",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "antigravityManager.openTranscriptFile",
+        "title": "Open Raw transcript.jsonl",
+        "category": "Antigravity",
+        "icon": "$(json)"
+      },
+      {
+        "command": "antigravityManager.searchConversations",
+        "title": "Search in Conversations & Artifacts",
+        "category": "Antigravity",
+        "icon": "$(search)"
+      },
+      {
+        "command": "antigravityManager.openProjectFolder",
+        "title": "Open Project in Current Window",
+        "category": "Antigravity",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "antigravityManager.openProjectNewWindow",
+        "title": "Open Project in New Window",
+        "category": "Antigravity",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "antigravityManager.addProjectFolder",
+        "title": "Add Existing Project Folder",
+        "category": "Antigravity",
+        "icon": "$(add)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "antigravityManager.searchConversations",
+          "when": "view == antigravityConversations",
+          "group": "navigation@1"
+        },
+        {
+          "command": "antigravityManager.refreshConversations",
+          "when": "view == antigravityConversations",
+          "group": "navigation@2"
+        },
+        {
+          "command": "antigravityManager.addProjectFolder",
+          "when": "view == antigravityProjects",
+          "group": "navigation@1"
+        },
+        {
+          "command": "antigravityManager.refreshProjects",
+          "when": "view == antigravityProjects",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "antigravityManager.openConversationWebview",
+          "when": "view == antigravityConversations && viewItem == conversation",
+          "group": "inline@1"
+        },
+        {
+          "command": "antigravityManager.openTranscriptFile",
+          "when": "view == antigravityConversations && viewItem == conversation",
+          "group": "inline@2"
+        },
+        {
+          "command": "antigravityManager.openProjectNewWindow",
+          "when": "view == antigravityProjects && viewItem == project",
+          "group": "inline@1"
+        },
+        {
+          "command": "antigravityManager.openProjectFolder",
+          "when": "view == antigravityProjects && viewItem == project",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Antigravity Manager",
+      "properties": {
+        "antigravityManager.appDataPath": {
+          "type": "string",
+          "default": "",
+          "description": "Percorso della cartella AppData di Antigravity (se vuoto usa automaticamente ~/.gemini/antigravity)."
+        },
+        "antigravityManager.additionalProjectPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Percorsi aggiuntivi di progetti/workspace gestiti con Antigravity (oltre a ~/.gemini/antigravity/scratch)."
+        },
+        "antigravityManager.useFullTranscript": {
+          "type": "boolean",
+          "default": true,
+          "description": "Legge da transcript_full.jsonl quando una riga di transcript.jsonl contiene truncated_fields."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "devDependencies": {
+    "@types/node": "^20.x",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.0"
+  }
+}
