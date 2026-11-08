@@ -2,11 +2,33 @@ import * as vscode from 'vscode';
 import { AntigravityDataService } from '../services/antigravityDataService';
 import { ConversationSummary, TranscriptStep } from '../types';
 
+/**
+ * Gestisce il pannello Webview interattivo (`antigravityConversationViewer`) che
+ * visualizza l'intera timeline di una conversazione Antigravity (`transcript.jsonl`).
+ *
+ * Funzionalità principali:
+ * - Intestazione riepilogativa con ID conversazione, progetto, numero di step e
+ *   indicatore del tempo di ultimo aggiornamento evidenziato in **giallo** (`#eab308`).
+ * - Barra rapida degli **Artifacts** con pulsanti cliccabili che aprono i file nell'editor VS Code.
+ * - Filtro client-side in tempo reale per testo libero e per tipologia di step
+ *   (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`).
+ * - Blocchi espandibili `<details>` per il **Thinking Process** (chain-of-thought) e
+ *   per gli output dei tool o di sistema, oltre all'elenco dettagliato delle `tool_calls`.
+ */
 export class ConversationWebviewPanel {
+  /** Istanza singleton del pannello Webview attualmente aperto (se presente). */
   public static currentPanel: ConversationWebviewPanel | undefined;
+
+  /** Riferimento al `vscode.WebviewPanel` sottostante. */
   private readonly _panel: vscode.WebviewPanel;
+
+  /** Lista di risorse sottoscritte da rilasciare alla chiusura del pannello. */
   private _disposables: vscode.Disposable[] = [];
 
+  /**
+   * Costruttore privato: registra i listener di chiusura e di ricezione messaggi
+   * inviati dallo script client-side della Webview (`vscode.postMessage`).
+   */
   private constructor(
     panel: vscode.WebviewPanel,
     private readonly dataService: AntigravityDataService
@@ -14,9 +36,13 @@ export class ConversationWebviewPanel {
     this._panel = panel;
     this._panel.onDidDispose(() => this.dispose(), null, this._disposables);
 
+    // Riceve i comandi inviati dal JavaScript della Webview (es. click su un pulsante Artifact)
     this._panel.webview.onDidReceiveMessage(
       async (message) => {
-        if (message.command === 'openFile' && typeof message.filePath === 'string') {
+        if (
+          message.command === 'openFile' &&
+          typeof message.filePath === 'string'
+        ) {
           const uri = vscode.Uri.file(message.filePath);
           await vscode.window.showTextDocument(uri, { preview: false });
         }
@@ -26,6 +52,12 @@ export class ConversationWebviewPanel {
     );
   }
 
+  /**
+   * Crea un nuovo pannello Webview oppure porta in primo piano e aggiorna quello già esistente.
+   *
+   * @param dataService Servizio dati per caricare gli step da `transcript.jsonl` / `transcript_full.jsonl`
+   * @param conversation Riepilogo della conversazione selezionata
+   */
   public static async createOrShow(
     dataService: AntigravityDataService,
     conversation: ConversationSummary
@@ -57,12 +89,19 @@ export class ConversationWebviewPanel {
     await ConversationWebviewPanel.currentPanel.update(conversation);
   }
 
+  /**
+   * Carica gli step della conversazione dal disco e aggiorna il titolo e l'HTML del WebviewPanel.
+   */
   public async update(conversation: ConversationSummary): Promise<void> {
     this._panel.title = `AGY: ${conversation.title}`;
     const steps = await this.dataService.getConversationSteps(conversation);
     this._panel.webview.html = this.getHtmlForWebview(conversation, steps);
   }
 
+  /**
+   * Effettua l'escape dei caratteri speciali HTML per prevenire injection/XSS
+   * quando si visualizzano contenuti testuali, prompt o argomenti JSON dei tool.
+   */
   private escapeHtml(text: string): string {
     return text
       .replace(/&/g, '&amp;')
@@ -72,14 +111,23 @@ export class ConversationWebviewPanel {
       .replace(/'/g, '&#039;');
   }
 
+  /**
+   * Costruisce il documento HTML completo per la Webview, includendo foglio di stile CSS
+   * (integrato con le variabili tema di VS Code) e script di ricerca/filtro client-side.
+   */
   private getHtmlForWebview(
     conversation: ConversationSummary,
     steps: TranscriptStep[]
   ): string {
+    const relativeAge = this.dataService.formatRelativeAge(
+      conversation.updatedAt
+    );
+
+    // Barra dei pulsanti rapidi per aprire gli Artifacts della conversazione
     const artifactsHtml =
       conversation.artifacts.length > 0
         ? `<div class="artifacts-bar">
-            <span class="bar-label">Artifacts:</span>
+            <span class="bar-label">Artifacts (${conversation.artifacts.length}):</span>
             ${conversation.artifacts
               .map(
                 (a) =>
@@ -91,6 +139,7 @@ export class ConversationWebviewPanel {
           </div>`
         : '';
 
+    // Costruzione delle card per ciascuno step della conversazione
     const stepsHtml = steps
       .map((step) => {
         const isUser = step.type === 'USER_INPUT';
@@ -202,10 +251,16 @@ export class ConversationWebviewPanel {
     }
     .meta-row {
       font-size: 0.85rem;
-      opacity: 0.8;
+      opacity: 0.9;
       display: flex;
       gap: 16px;
       flex-wrap: wrap;
+      align-items: center;
+    }
+    /* Indicatore del tempo di ultimo aggiornamento evidenziato in giallo */
+    .updated-yellow {
+      color: var(--vscode-charts-yellow, #eab308);
+      font-weight: 600;
     }
     .artifacts-bar {
       margin-top: 12px;
@@ -293,7 +348,15 @@ export class ConversationWebviewPanel {
     .step-right {
       display: flex;
       gap: 12px;
+      align-items: center;
+    }
+    .tokens-meta {
       opacity: 0.75;
+    }
+    /* Timestamp del singolo step evidenziato in giallo */
+    .step-time {
+      color: var(--vscode-charts-yellow, #eab308);
+      font-weight: 500;
     }
     .pre-wrap {
       white-space: pre-wrap;
@@ -350,10 +413,15 @@ export class ConversationWebviewPanel {
       <span><strong>Conversation ID:</strong> <code>${this.escapeHtml(
         conversation.id
       )}</code></span>
-      <span><strong>Steps:</strong> ${steps.length}</span>
-      <span><strong>Last Updated:</strong> ${this.escapeHtml(
-        conversation.updatedAt.toLocaleString()
+      <span><strong>Project:</strong> ${this.escapeHtml(
+        conversation.projectName || 'Conversations'
       )}</span>
+      <span><strong>Steps:</strong> (${steps.length})</span>
+      <span><strong>Last Updated:</strong> <span class="updated-yellow">🕒 ${this.escapeHtml(
+        relativeAge
+      )} (${this.escapeHtml(
+      conversation.updatedAt.toLocaleString()
+    )})</span></span>
     </div>
     ${artifactsHtml}
   </div>
@@ -413,6 +481,9 @@ export class ConversationWebviewPanel {
 </html>`;
   }
 
+  /**
+   * Rilascia il pannello Webview e tutte le sottoscrizioni attive.
+   */
   public dispose(): void {
     ConversationWebviewPanel.currentPanel = undefined;
     this._panel.dispose();
@@ -424,4 +495,3 @@ export class ConversationWebviewPanel {
     }
   }
 }
-

@@ -2,13 +2,22 @@ import * as vscode from 'vscode';
 import { AntigravityDataService } from '../services/antigravityDataService';
 import { ArtifactInfo, ConversationSummary } from '../types';
 
+/**
+ * Unione discriminata (`kind`) per i nodi di una vista dedicata alle sole conversazioni.
+ * Mantenuta per modularità ed eventuale riutilizzo in viste secondarie.
+ */
 export type ConversationTreeNode =
   | { kind: 'conversation'; conversation: ConversationSummary }
   | { kind: 'transcript'; conversation: ConversationSummary }
   | { kind: 'artifactsGroup'; conversation: ConversationSummary }
   | { kind: 'scratchGroup'; conversation: ConversationSummary }
+  | { kind: 'subagentsGroup'; conversation: ConversationSummary }
   | { kind: 'file'; file: ArtifactInfo; conversation: ConversationSummary };
 
+/**
+ * Provider TreeView secondario per elencare esclusivamente le conversazioni standalone
+ * (`outside-of-project`), speculare alla logica dei nodi conversazione in `ProjectsTreeProvider`.
+ */
 export class ConversationsTreeProvider
   implements vscode.TreeDataProvider<ConversationTreeNode>
 {
@@ -19,41 +28,57 @@ export class ConversationsTreeProvider
 
   constructor(private readonly dataService: AntigravityDataService) {}
 
+  /**
+   * Richiede il ridisegno completo della TreeView delle conversazioni.
+   */
   public refresh(): void {
     this._onDidChangeTreeData.fire();
   }
 
+  /**
+   * Costruisce il `vscode.TreeItem` con icone colorate (`ThemeColor`) e conteggi tra parentesi.
+   */
   public getTreeItem(element: ConversationTreeNode): vscode.TreeItem {
     switch (element.kind) {
       case 'conversation': {
         const conv = element.conversation;
+        const ageText = this.dataService.formatRelativeAge(conv.updatedAt);
         const item = new vscode.TreeItem(
           conv.title,
           vscode.TreeItemCollapsibleState.Collapsed
         );
         item.contextValue = 'conversation';
-        item.description = `${conv.stepCount} steps • ${conv.updatedAt.toLocaleDateString()}`;
+        item.description = `🕒 ${ageText}`;
         item.tooltip = new vscode.MarkdownString(
-          `**${conv.title}**\n\n` +
+          `**💬 ${conv.title}**\n\n` +
+            `- **Ultimo aggiornamento:** \`${ageText}\` (${conv.updatedAt.toLocaleString()})\n` +
             `- **ID:** \`${conv.id}\`\n` +
+            `- **Project:** ${conv.projectName || 'Outside of Project'}\n` +
             `- **Steps:** ${conv.stepCount}\n` +
             `- **Artifacts:** ${conv.artifacts.length}\n` +
-            `- **Scratch files:** ${conv.scratchFiles.length}\n` +
-            `- **Updated:** ${conv.updatedAt.toLocaleString()}`
+            `- **Subagents:** ${conv.subagents.length}`
         );
-        item.iconPath = new vscode.ThemeIcon('comment-discussion');
+        item.iconPath = new vscode.ThemeIcon(
+          conv.isSubagent ? 'hubot' : 'comment-discussion',
+          new vscode.ThemeColor(
+            conv.isSubagent ? 'charts.purple' : 'charts.yellow'
+          )
+        );
         return item;
       }
 
       case 'transcript': {
         const conv = element.conversation;
         const item = new vscode.TreeItem(
-          'Interactive Transcript Viewer',
+          'Open Conversation Viewer',
           vscode.TreeItemCollapsibleState.None
         );
         item.contextValue = 'transcript';
-        item.description = `${conv.stepCount} steps`;
-        item.iconPath = new vscode.ThemeIcon('book');
+        item.description = `(${conv.stepCount} steps)`;
+        item.iconPath = new vscode.ThemeIcon(
+          'book',
+          new vscode.ThemeColor('charts.orange')
+        );
         item.command = {
           command: 'antigravityManager.openConversationWebview',
           title: 'Open Conversation Viewer',
@@ -65,26 +90,49 @@ export class ConversationsTreeProvider
       case 'artifactsGroup': {
         const count = element.conversation.artifacts.length;
         const item = new vscode.TreeItem(
-          `Artifacts (${count})`,
+          'Artifacts',
           count > 0
             ? vscode.TreeItemCollapsibleState.Expanded
             : vscode.TreeItemCollapsibleState.None
         );
         item.contextValue = 'artifactsGroup';
-        item.iconPath = new vscode.ThemeIcon('files');
+        item.description = `(${count})`;
+        item.iconPath = new vscode.ThemeIcon(
+          'files',
+          new vscode.ThemeColor('charts.blue')
+        );
         return item;
       }
 
       case 'scratchGroup': {
         const count = element.conversation.scratchFiles.length;
         const item = new vscode.TreeItem(
-          `Scratch Files (${count})`,
+          'Scratch Files',
           count > 0
             ? vscode.TreeItemCollapsibleState.Collapsed
             : vscode.TreeItemCollapsibleState.None
         );
         item.contextValue = 'scratchGroup';
-        item.iconPath = new vscode.ThemeIcon('beaker');
+        item.description = `(${count})`;
+        item.iconPath = new vscode.ThemeIcon(
+          'beaker',
+          new vscode.ThemeColor('charts.green')
+        );
+        return item;
+      }
+
+      case 'subagentsGroup': {
+        const count = element.conversation.subagents.length;
+        const item = new vscode.TreeItem(
+          'Subagents',
+          vscode.TreeItemCollapsibleState.Collapsed
+        );
+        item.contextValue = 'subagentsGroup';
+        item.description = `(${count})`;
+        item.iconPath = new vscode.ThemeIcon(
+          'organization',
+          new vscode.ThemeColor('charts.purple')
+        );
         return item;
       }
 
@@ -95,7 +143,7 @@ export class ConversationsTreeProvider
           vscode.TreeItemCollapsibleState.None
         );
         item.contextValue = 'artifactFile';
-        item.description = file.updatedAt.toLocaleTimeString();
+        item.description = this.dataService.formatRelativeAge(file.updatedAt);
         item.tooltip = file.filePath;
         item.resourceUri = vscode.Uri.file(file.filePath);
         item.command = {
@@ -108,12 +156,18 @@ export class ConversationsTreeProvider
     }
   }
 
+  /**
+   * Restituisce i nodi figli per ogni elemento dell'albero.
+   */
   public async getChildren(
     element?: ConversationTreeNode
   ): Promise<ConversationTreeNode[]> {
     if (!element) {
       const conversations = await this.dataService.getConversations();
-      return conversations.map((conversation) => ({
+      const standalone = conversations.filter(
+        (c) => !c.projectId || c.projectId === 'outside-of-project'
+      );
+      return standalone.map((conversation) => ({
         kind: 'conversation',
         conversation,
       }));
@@ -132,6 +186,12 @@ export class ConversationsTreeProvider
       if (element.conversation.scratchFiles.length > 0) {
         children.push({
           kind: 'scratchGroup',
+          conversation: element.conversation,
+        });
+      }
+      if (element.conversation.subagents.length > 0) {
+        children.push({
+          kind: 'subagentsGroup',
           conversation: element.conversation,
         });
       }
@@ -154,7 +214,13 @@ export class ConversationsTreeProvider
       }));
     }
 
+    if (element.kind === 'subagentsGroup') {
+      return element.conversation.subagents.map((sub) => ({
+        kind: 'conversation',
+        conversation: sub,
+      }));
+    }
+
     return [];
   }
 }
-

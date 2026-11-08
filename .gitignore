@@ -1,0 +1,33 @@
+# IDE specifics
+.idea/
+*.iml
+*.project
+# .vscode resta personale, tranne il profilo di formattazione Java, le estensioni consigliate e le impostazioni del team
+.vscode/*
+.settings/
+# Docker
+.env
+
+# MacOS
+.DS_Store
+__MACOSX/
+
+# Ignore Maven target folders
+**/target/
+
+# Node / Angular
+node_modules/
+dist/
+.angular/
+out/
+
+# Test cases results and logs
+# **/logs
+*.log
+cookies.txt
+
+# Alternative resources
+mockup/
+
+# Bruno API collection (locale)
+bruno/

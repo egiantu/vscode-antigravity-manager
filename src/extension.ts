@@ -1,10 +1,8 @@
 import * as fs from 'fs';
+import * as path from 'path';
 import * as vscode from 'vscode';
 import {
-  ConversationsTreeProvider,
-  ConversationTreeNode,
-} from './providers/conversationsTreeProvider';
-import {
+  AntigravityDecorationProvider,
   ProjectsTreeProvider,
   ProjectTreeNode,
 } from './providers/projectsTreeProvider';
@@ -12,57 +10,100 @@ import { AntigravityDataService } from './services/antigravityDataService';
 import { ConversationSummary } from './types';
 import { ConversationWebviewPanel } from './webview/conversationWebviewPanel';
 
+/**
+ * Funzione helper per estrarre l'oggetto `ConversationSummary` a partire da un nodo
+ * della TreeView (`ProjectTreeNode`) oppure direttamente da un `ConversationSummary`.
+ */
+function extractConversationFromNode(
+  node?: ProjectTreeNode | ConversationSummary
+): ConversationSummary | undefined {
+  if (!node) {
+    return undefined;
+  }
+  if ('kind' in node) {
+    if ('conversation' in node) {
+      return node.conversation;
+    }
+    return undefined;
+  }
+  if ('id' in node) {
+    return node;
+  }
+  return undefined;
+}
+
+/**
+ * Entry point principale dell'estensione VS Code `vscode-antigravity-manager`.
+ *
+ * Viene invocato da VS Code all'attivazione dell'estensione e si occupa di:
+ * 1. Istanziare `AntigravityDataService`, `ProjectsTreeProvider` e `AntigravityDecorationProvider`.
+ * 2. Registrare la TreeView `antigravityProjects` ("Projects & Conversations") nella Activity Bar.
+ * 3. Registrare il `FileDecorationProvider` per i badge/colori gialli opzionali sulle conversazioni.
+ * 4. Registrare tutti i comandi utente dichiarati in `package.json`:
+ *    - Apertura Webview (`openConversationWebview`)
+ *    - Rinomina titolo in `.pbtxt` (`renameConversation`)
+ *    - Spostamento / Trapianto tra progetti con backup (`moveConversation`)
+ *    - Eliminazione conversazione con popup modale di conferma e backup (`deleteConversation`)
+ *    - Pulizia dei vecchi file `.backup_*` lasciati da `transplant_chat.py` (`cleanupLegacyBackups`)
+ *    - Apertura file raw `transcript.jsonl` e `.pbtxt`
+ *    - Ricerca full-text globale e gestione cartelle progetto.
+ */
 export function activate(context: vscode.ExtensionContext): void {
   const dataService = new AntigravityDataService();
-  const conversationsProvider = new ConversationsTreeProvider(dataService);
   const projectsProvider = new ProjectsTreeProvider(dataService);
+  const decorationProvider = new AntigravityDecorationProvider();
 
+  /**
+   * Aggiorna sia i dati della TreeView sia le decorazioni (badge gialli).
+   */
+  const refreshAll = () => {
+    projectsProvider.refresh();
+    decorationProvider.refresh();
+  };
+
+  // Registrazione della TreeView principale e del FileDecorationProvider
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider(
-      'antigravityConversations',
-      conversationsProvider
-    ),
     vscode.window.registerTreeDataProvider(
       'antigravityProjects',
       projectsProvider
-    )
+    ),
+    vscode.window.registerFileDecorationProvider(decorationProvider)
   );
 
-  // Refresh Conversations
+  // Ricarica automaticamente la vista quando cambiano le impostazioni di `antigravityManager`
   context.subscriptions.push(
-    vscode.commands.registerCommand(
-      'antigravityManager.refreshConversations',
-      () => {
-        conversationsProvider.refresh();
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('antigravityManager')) {
+        refreshAll();
       }
-    )
-  );
-
-  // Refresh Projects
-  context.subscriptions.push(
-    vscode.commands.registerCommand('antigravityManager.refreshProjects', () => {
-      projectsProvider.refresh();
     })
   );
 
-  // Open Conversation Viewer (Webview)
+  // Comandi di Refresh (Progetti e Conversazioni)
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.refreshConversations',
+      refreshAll
+    ),
+    vscode.commands.registerCommand(
+      'antigravityManager.refreshProjects',
+      refreshAll
+    )
+  );
+
+  // Comando: Apri il Conversation Viewer interattivo (Webview)
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openConversationWebview',
-      async (node?: ConversationTreeNode | ConversationSummary) => {
-        let conversation: ConversationSummary | undefined;
-        if (node && 'kind' in node) {
-          conversation = node.conversation;
-        } else if (node && 'id' in node) {
-          conversation = node;
-        }
+      async (node?: ProjectTreeNode | ConversationSummary) => {
+        let conversation = extractConversationFromNode(node);
 
         if (!conversation) {
           const all = await dataService.getConversations();
           const picked = await vscode.window.showQuickPick(
             all.map((c) => ({
               label: c.title,
-              description: `${c.stepCount} steps • ${c.id.slice(0, 8)}`,
+              description: `${c.projectName || 'Conversations'} • (${c.stepCount} steps)`,
               conversation: c,
             })),
             { placeHolder: 'Seleziona una conversazione da aprire nel Viewer' }
@@ -77,12 +118,392 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Open Raw transcript.jsonl
+  // Comando: Rinomina il titolo di una conversazione (scrive in ~/.gemini/antigravity/annotations/<cid>.pbtxt)
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.renameConversation',
+      async (node?: ProjectTreeNode) => {
+        const conv = extractConversationFromNode(node);
+        if (!conv) {
+          return;
+        }
+        const newTitle = await vscode.window.showInputBox({
+          prompt: `Rinomina la conversazione (${conv.id.slice(0, 8)}) in annotations/${conv.id}.pbtxt`,
+          value: conv.hasExplicitTitle ? conv.title : '',
+          placeHolder: 'Inserisci il nuovo titolo per la sidebar...',
+        });
+        if (!newTitle || !newTitle.trim()) {
+          return;
+        }
+        const ok = await dataService.updateConversationTitle(
+          conv.id,
+          newTitle.trim()
+        );
+        if (ok) {
+          refreshAll();
+          vscode.window.showInformationMessage(
+            `Titolo aggiornato in: "${newTitle.trim()}"`
+          );
+        } else {
+          vscode.window.showErrorMessage(
+            `Impossibile aggiornare il file ${conv.annotationPath}`
+          );
+        }
+      }
+    )
+  );
+
+  // Comando: Elimina una conversazione con popup modale di conferma e opzione di Backup automatico
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.deleteConversation',
+      async (node?: ProjectTreeNode) => {
+        let conv = extractConversationFromNode(node);
+        if (!conv) {
+          const all = await dataService.getConversations();
+          const picked = await vscode.window.showQuickPick(
+            all.map((c) => ({
+              label: c.title,
+              description: `${c.projectName || 'Conversations'} • (${c.stepCount} steps)`,
+              conversation: c,
+            })),
+            { placeHolder: 'Seleziona la conversazione da eliminare' }
+          );
+          conv = picked?.conversation;
+        }
+
+        if (!conv) {
+          return;
+        }
+
+        const subagentIds = conv.subagents.map((s) => s.id);
+        const subagentNote =
+          subagentIds.length > 0
+            ? `\n• Subagenti collegati che verranno rimossi: ${subagentIds.length}`
+            : '';
+
+        const detailMsg =
+          `ID: ${conv.id}\n` +
+          `Progetto: ${conv.projectName || 'Conversations (Outside of Project)'}\n` +
+          `Steps: ${conv.stepCount} | Artifacts: ${conv.artifacts.length}${subagentNote}\n\n` +
+          `Verranno eliminati:\n` +
+          `- conversations/${conv.id}.db\n` +
+          `- annotations/${conv.id}.pbtxt\n` +
+          `- brain/${conv.id}/`;
+
+        const btnDeleteWithBackup = 'Elimina (con Backup)';
+        const btnDeleteNoBackup = 'Elimina definitivamente (senza Backup)';
+
+        const choice = await vscode.window.showWarningMessage(
+          `Sei sicuro di voler eliminare la conversazione "${conv.title}"?`,
+          { modal: true, detail: detailMsg },
+          btnDeleteWithBackup,
+          btnDeleteNoBackup
+        );
+
+        if (!choice) {
+          return;
+        }
+
+        const createBackup = choice === btnDeleteWithBackup;
+
+        try {
+          const { removedItems, backupPath } =
+            await dataService.deleteConversation(
+              conv.id,
+              createBackup,
+              subagentIds
+            );
+          refreshAll();
+
+          const backupInfo = backupPath
+            ? ` (Backup salvato in: ${backupPath})`
+            : '';
+          vscode.window.showInformationMessage(
+            `Conversazione "${conv.title}" eliminata [${removedItems.join(', ')}]${backupInfo}`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          vscode.window.showErrorMessage(
+            `Errore durante l'eliminazione della conversazione: ${msg}`
+          );
+        }
+      }
+    )
+  );
+
+  // Comando: Sposta o Trapianta una conversazione in un altro Progetto (con Backup automatico)
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.moveConversation',
+      async (node?: ProjectTreeNode) => {
+        let srcConv = extractConversationFromNode(node);
+        if (!srcConv) {
+          const all = await dataService.getConversations();
+          const picked = await vscode.window.showQuickPick(
+            all.map((c) => ({
+              label: c.title,
+              description: `${c.projectName || 'Conversations'} • (${c.stepCount} steps)`,
+              conversation: c,
+            })),
+            {
+              placeHolder:
+                'Seleziona la conversazione sorgente da spostare o trapiantare',
+            }
+          );
+          srcConv = picked?.conversation;
+        }
+
+        if (!srcConv) {
+          return;
+        }
+
+        const backupDefault = vscode.workspace
+          .getConfiguration('antigravityManager')
+          .get<boolean>('backupBeforeModify', true);
+
+        // 1. Scelta della modalità di spostamento
+        const modePick = await vscode.window.showQuickPick(
+          [
+            {
+              id: 'assign',
+              label: '$(folder-opened) Sposta direttamente in un Progetto (Riassegna Progetto)',
+              description: 'Immediato, non richiede chat sentinella',
+              detail:
+                'Aggiorna conversation_summaries.db, agyhub_summaries_proto.pb e trajectory_metadata_blob nel .db della chat, creando un backup di sicurezza.',
+            },
+            {
+              id: 'transplant',
+              label:
+                '$(beaker) Trapianta in una Conversazione Sentinella (stile transplant_chat.py)',
+              description: 'Copia DB SQLite + cartella brain/ + titolo .pbtxt',
+              detail:
+                'Ideale se hai creato una chat sentinella ("hi") nel progetto target in Antigravity per continuare a chattare nel nuovo workspace.',
+            },
+          ],
+          {
+            placeHolder: `Come vuoi spostare "${srcConv.title}" (${srcConv.projectName || 'Conversations'})?`,
+          }
+        );
+
+        if (!modePick) {
+          return;
+        }
+
+        // MODALITÀ 1: Riassegnazione diretta a un Progetto
+        if (modePick.id === 'assign') {
+          const projects = await dataService.getProjects();
+          const projectItems = [
+            ...projects
+              .filter((p) => p.id !== srcConv!.projectId)
+              .map((p) => ({
+                label: `$(folder) ${p.name}`,
+                description: `(${p.conversations.length} conversazioni) • ${p.folderPath || p.id}`,
+                projectId: p.id,
+                projectName: p.name,
+              })),
+            ...(srcConv.projectId !== 'outside-of-project'
+              ? [
+                  {
+                    label: '$(comment-multiple) Conversations (Outside of Project)',
+                    description: 'Rimuovi associazione progetto',
+                    projectId: 'outside-of-project',
+                    projectName: 'Conversations',
+                  },
+                ]
+              : []),
+          ];
+
+          const targetProj = await vscode.window.showQuickPick(projectItems, {
+            placeHolder: `Seleziona il Progetto di destinazione per "${srcConv.title}"`,
+          });
+
+          if (!targetProj) {
+            return;
+          }
+
+          try {
+            const { backupPath, updatedProtoInPlace, updatedStores } =
+              await dataService.assignConversationToProject(
+                srcConv.id,
+                targetProj.projectId,
+                backupDefault
+              );
+            refreshAll();
+
+            const storesMsg =
+              updatedStores && updatedStores.length > 0
+                ? `Store aggiornati: ${updatedStores.join(', ')}`
+                : updatedProtoInPlace
+                  ? 'agyhub_summaries_proto.pb aggiornato'
+                  : 'override locale salvato';
+            const bkpMsg = backupPath
+              ? ` | Backup: ${path.basename(backupPath)}`
+              : '';
+            vscode.window.showInformationMessage(
+              `Conversazione "${srcConv.title}" spostata in "${targetProj.projectName}" (${storesMsg}${bkpMsg}).`
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            vscode.window.showErrorMessage(
+              `Errore durante lo spostamento: ${msg}`
+            );
+          }
+          return;
+        }
+
+        // MODALITÀ 2: Trapianto completo in una conversazione sentinella (`transplant_chat.py`)
+        const allConvs = await dataService.getConversations();
+        const candidateTargets = allConvs.filter((c) => c.id !== srcConv!.id);
+
+        if (candidateTargets.length === 0) {
+          vscode.window.showWarningMessage(
+            'Nessun\'altra conversazione trovata come destinazione per il trapianto.'
+          );
+          return;
+        }
+
+        // Ordina mettendo in evidenza le conversazioni con pochi step (tipiche "sentinelle" create con "hi")
+        const dstPick = await vscode.window.showQuickPick(
+          candidateTargets.map((c) => ({
+            label: `${c.stepCount <= 4 ? '🎯 ' : ''}${c.title}`,
+            description: `${c.projectName || 'Conversations'} • (${c.stepCount} steps) • ${dataService.formatRelativeAge(c.updatedAt)}`,
+            detail: `ID: ${c.id} ${c.stepCount <= 4 ? '— Candidata ideale come chat sentinella (pochi step)' : '— Attenzione: il contenuto di questa chat verrà sovrascritto'}`,
+            conversation: c,
+          })),
+          {
+            placeHolder: `Seleziona la conversazione SENTINELLA di destinazione in cui trapiantare "${srcConv.title}"`,
+          }
+        );
+
+        if (!dstPick) {
+          return;
+        }
+
+        const dstConv = dstPick.conversation;
+
+        // Chiede conferma del titolo finale da assegnare alla conversazione trapiantata
+        const finalTitle = await vscode.window.showInputBox({
+          prompt: `Titolo da assegnare alla conversazione nel progetto "${dstConv.projectName || 'Conversations'}"`,
+          value: srcConv.title.replace(/^\(Untitled\)\s*/i, ''),
+          placeHolder: 'Titolo della conversazione trapiantata...',
+        });
+
+        if (finalTitle === undefined) {
+          return;
+        }
+
+        // Popup modale di conferma prima del trapianto
+        const confirmBtn = 'Esegui Trapianto (con Backup)';
+        const confirm = await vscode.window.showWarningMessage(
+          `Confermi il trapianto di "${srcConv.title}" nella conversazione "${dstConv.title}" (${dstConv.projectName || 'Conversations'})?`,
+          {
+            modal: true,
+            detail:
+              `Sorgente (SRC): ${srcConv.title} [${srcConv.id}]\n` +
+              `Destinazione (DST): ${dstConv.title} [${dstConv.id}] in ${dstConv.projectName || 'Conversations'}\n\n` +
+              `Operazioni che verranno eseguite:\n` +
+              `1. Backup completo di SRC e DST in ~/.gemini/antigravity/backups/\n` +
+              `2. Copia delle tabelle SQLite (steps, gen_metadata, executor_metadata, parent_references, battle_mode_infos)\n` +
+              `3. Copia di tutti gli Artifacts e transcript.jsonl in brain/${dstConv.id}/\n` +
+              `4. Aggiornamento del titolo in annotations/${dstConv.id}.pbtxt`,
+          },
+          confirmBtn
+        );
+
+        if (confirm !== confirmBtn) {
+          return;
+        }
+
+        try {
+          const result = await dataService.transplantConversation(
+            srcConv.id,
+            dstConv.id,
+            finalTitle,
+            true
+          );
+          refreshAll();
+
+          // Chiede se si desidera eliminare la vecchia conversazione sorgente (già salvata nel backup)
+          const deleteSrcBtn = 'Sì, elimina la conversazione sorgente';
+          const keepSrcBtn = 'No, mantieni entrambe';
+          const postChoice = await vscode.window.showInformationMessage(
+            `Trapianto completato in "${dstConv.projectName || 'Conversations'}"! (Tabelle: ${result.copiedTables.join(', ')}; Brain items: ${result.copiedBrainItems}). Vuoi eliminare la conversazione sorgente originale?`,
+            deleteSrcBtn,
+            keepSrcBtn
+          );
+
+          if (postChoice === deleteSrcBtn) {
+            await dataService.deleteConversation(
+              srcConv.id,
+              false,
+              srcConv.subagents.map((s) => s.id)
+            );
+            refreshAll();
+            vscode.window.showInformationMessage(
+              `Conversazione sorgente "${srcConv.title}" rimossa. Backup disponibile in: ${result.backupPath}`
+            );
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          vscode.window.showErrorMessage(
+            `Errore durante il trapianto della conversazione: ${msg}`
+          );
+        }
+      }
+    )
+  );
+
+  // Comando: Individua e pulisce i vecchi file `.db.backup_*` in conversations/ e `*_backup_*` in brain/
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.cleanupLegacyBackups',
+      async () => {
+        const { dbBackups, brainBackups } =
+          await dataService.findLegacyBackups();
+        const allLegacy = [...dbBackups, ...brainBackups];
+
+        if (allLegacy.length === 0) {
+          vscode.window.showInformationMessage(
+            'Nessun file di backup legacy (.db.backup_* o brain/*_backup_*) trovato in conversations/ o brain/.'
+          );
+          return;
+        }
+
+        const listText = allLegacy
+          .map((p) => `• ${path.basename(path.dirname(p))}/${path.basename(p)}`)
+          .join('\n');
+
+        const btnConfirm = `Elimina ${allLegacy.length} backup legacy`;
+        const choice = await vscode.window.showWarningMessage(
+          `Trovati ${allLegacy.length} backup legacy creati da transplant_chat.py in conversations/ e brain/. Vuoi eliminarli?`,
+          {
+            modal: true,
+            detail:
+              `Questi file contengono solo le chat "sentinella" vuote salvate prima dei vecchi trapianti:\n\n` +
+              `${listText}`,
+          },
+          btnConfirm
+        );
+
+        if (choice === btnConfirm) {
+          const count = await dataService.removeLegacyBackups(allLegacy);
+          refreshAll();
+          vscode.window.showInformationMessage(
+            `Rimossi con successo ${count} backup legacy da conversations/ e brain/.`
+          );
+        }
+      }
+    )
+  );
+
+  // Comando: Apri il file raw transcript.jsonl nell'editor di VS Code
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openTranscriptFile',
-      async (node?: ConversationTreeNode) => {
-        const transcriptPath = node?.conversation.transcriptPath;
+      async (node?: ProjectTreeNode) => {
+        const conv = extractConversationFromNode(node);
+        const transcriptPath = conv?.transcriptPath;
         if (transcriptPath && fs.existsSync(transcriptPath)) {
           const doc = await vscode.workspace.openTextDocument(
             vscode.Uri.file(transcriptPath)
@@ -97,7 +518,28 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Search across Conversations & Artifacts
+  // Comando: Apri il file raw di annotazione (.pbtxt) nell'editor di VS Code
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.openAnnotationFile',
+      async (node?: ProjectTreeNode) => {
+        const conv = extractConversationFromNode(node);
+        const annotPath = conv?.annotationPath;
+        if (annotPath && fs.existsSync(annotPath)) {
+          const doc = await vscode.workspace.openTextDocument(
+            vscode.Uri.file(annotPath)
+          );
+          await vscode.window.showTextDocument(doc, { preview: false });
+        } else {
+          vscode.window.showWarningMessage(
+            'File .pbtxt non trovato in annotations/ per questa conversazione.'
+          );
+        }
+      }
+    )
+  );
+
+  // Comando: Ricerca globale full-text in tutte le conversazioni (transcript.jsonl) e negli Artifacts (.md)
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.searchConversations',
@@ -121,13 +563,15 @@ export function activate(context: vscode.ExtensionContext): void {
         const results: SearchResultItem[] = [];
 
         for (const conv of conversations) {
-          // 1. Cerca nei passi del transcript
           if (fs.existsSync(conv.transcriptPath)) {
             const raw = await fs.promises.readFile(conv.transcriptPath, 'utf-8');
-            if (raw.toLowerCase().includes(qLower)) {
+            if (
+              conv.title.toLowerCase().includes(qLower) ||
+              raw.toLowerCase().includes(qLower)
+            ) {
               results.push({
                 label: `$(comment-discussion) ${conv.title}`,
-                description: `Transcript match • ${conv.id.slice(0, 8)}`,
+                description: `${conv.projectName || 'Conversations'} • ${conv.id.slice(0, 8)}`,
                 detail: conv.transcriptPath,
                 action: async () => {
                   await ConversationWebviewPanel.createOrShow(dataService, conv);
@@ -136,7 +580,6 @@ export function activate(context: vscode.ExtensionContext): void {
             }
           }
 
-          // 2. Cerca negli artefatti .md
           for (const artifact of conv.artifacts) {
             try {
               const content = await fs.promises.readFile(
@@ -146,7 +589,7 @@ export function activate(context: vscode.ExtensionContext): void {
               if (content.toLowerCase().includes(qLower)) {
                 results.push({
                   label: `$(file) ${artifact.name}`,
-                  description: `Artifact in "${conv.title}"`,
+                  description: `Artifact in "${conv.title}" (${conv.projectName || 'Conversations'})`,
                   detail: artifact.filePath,
                   action: async () => {
                     const doc = await vscode.workspace.openTextDocument(
@@ -159,7 +602,7 @@ export function activate(context: vscode.ExtensionContext): void {
                 });
               }
             } catch {
-              // Ignora file binari o non leggibili
+              // Ignora eventuali file binari (es. immagini) o non leggibili come UTF-8
             }
           }
         }
@@ -184,12 +627,12 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Open Project in Current Window
+  // Comando: Apri la cartella del Progetto nella finestra corrente di VS Code
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openProjectFolder',
       async (node?: ProjectTreeNode) => {
-        if (node?.project) {
+        if (node && node.kind === 'project' && node.project.folderPath) {
           await vscode.commands.executeCommand(
             'vscode.openFolder',
             vscode.Uri.file(node.project.folderPath),
@@ -200,12 +643,12 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Open Project in New Window
+  // Comando: Apri la cartella del Progetto in una nuova finestra di VS Code
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openProjectNewWindow',
       async (node?: ProjectTreeNode) => {
-        if (node?.project) {
+        if (node && node.kind === 'project' && node.project.folderPath) {
           await vscode.commands.executeCommand(
             'vscode.openFolder',
             vscode.Uri.file(node.project.folderPath),
@@ -216,7 +659,7 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Add Existing Project Folder
+  // Comando: Aggiungi manualmente una cartella Progetto esistente alle impostazioni globali
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.addProjectFolder',
@@ -241,7 +684,7 @@ export function activate(context: vscode.ExtensionContext): void {
             [...current, folderPath],
             vscode.ConfigurationTarget.Global
           );
-          projectsProvider.refresh();
+          refreshAll();
           vscode.window.showInformationMessage(
             `Progetto aggiunto: ${folderPath}`
           );
@@ -251,5 +694,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 }
 
+/**
+ * Funzione invocata da VS Code alla disattivazione dell'estensione.
+ */
 export function deactivate(): void {}
-

@@ -1,32 +1,88 @@
 # VS Code Antigravity Manager (`vscode-antigravity-manager`)
 
-Estensione VS Code per esplorare e gestire le **conversazioni** (`brain/`) e i **progetti/workspace** di Google Antigravity.
+Estensione per Visual Studio Code e Antigravity IDE progettata per esplorare, ispezionare, spostare, trapiantare ed eliminare i **Progetti** e le **Conversazioni** di **Google Antigravity (AGY)**.
 
-## Funzionalità Principali
+---
 
-1. **Activity Bar dedicata (`Antigravity Manager`)** con due viste TreeView:
-   - **Conversations (Brain)**:
-     - Scansiona automaticamente `~/.gemini/antigravity/brain/<conversation-id>`.
-     - Estrae il titolo della conversazione dal primo prompt utente (`<USER_REQUEST>`) in `.system_generated/logs/transcript.jsonl`.
-     - Elenca gli **Artifacts** (`.md`) e gli **Scratch Files** (`scratch/`) associati alla conversazione.
-   - **Projects & Workspaces**:
-     - Elenca automaticamente i progetti presenti in `~/.gemini/antigravity/scratch` e qualsiasi cartella progetto registrata dall'utente.
-     - Rileva ed espande eventuali customizzazioni di workspace presenti nella cartella `<project-root>/.agents/`.
-     - Permette di aprire un progetto nella finestra corrente o in una nuova finestra di VS Code.
-2. **Interactive Conversation Webview Panel**:
-   - Visualizza l'intera timeline della conversazione (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`).
-   - Supporta la risoluzione automatica dei campi troncati (`truncated_fields`) leggendo la riga corrispondente da `transcript_full.jsonl`.
-   - Include blocchi espandibili per il **Thinking Process**, le **Tool Calls** e gli output di sistema, oltre a una barra di ricerca/filtro in tempo reale e pulsanti rapidi per aprire gli artefatti nell'editor.
-3. **Ricerca Globale (`Antigravity: Search in Conversations & Artifacts`)**:
-   - Cerca una parola chiave in tutti i `transcript.jsonl` e nei file artefatto `.md` tramite `QuickPick`.
+## ✨ Funzionalità Principali
 
-## Come avviare e testare l'estensione
+1. **Vista Unificata `Projects & Conversations` nella Activity Bar**:
+   - **Progetti con conteggio tra parentesi `(N)`**: Legge automaticamente le definizioni ufficiali dei progetti da `~/.gemini/config/projects/*.json` (es. `backend-service (16)`, `legacy-core (8)`, `web-portal (3)`) e raggruppa sotto ciascun progetto tutte le sue conversazioni ordinate per ultimo aggiornamento.
+   - **Conversazioni Standalone (`Conversations (N)`) e Archivio (`Untitled Conversations (N)`)**: Le conversazioni non associate a un progetto (`outside-of-project`) sono raggruppate in fondo alla vista, separando quelle con titolo ufficiale da quelle non titolate.
+   - **Ispezione profonda di ogni Conversazione**: Espandendo una conversazione è possibile accedere direttamente a:
+     - 📖 **Open Conversation Viewer** (con il numero totale di step tra parentesi)
+     - 📄 **Artifacts `(N)`**: tutti i documenti `.md` e media generati in `brain/<conversation-id>/`
+     - 🧪 **Scratch Files `(N)`**: script e file temporanei creati in `brain/<conversation-id>/scratch/`
+     - 🤖 **Subagents `(N)`**: sotto-conversazioni invocate tramite `invoke_subagent`
+   - **Customizzazioni `.agents Customizations (N)`**: Rileva automaticamente regole e `SKILL.md` presenti nella cartella `.agents/` di ciascun progetto.
+2. **Spostamento e Trapianto Conversazioni tra Progetti (`Move / Transplant Conversation`)**:
+   - **Modalità 1 — Spostamento diretto (`Riassegna Progetto`)**: Riassegna istantaneamente la conversazione a un altro progetto (o a `Outside of Project`), aggiornando:
+     - `~/.gemini/antigravity/conversation_summaries.db` (tabelle `conversation_summaries` e `conversations_fts`),
+     - `~/.gemini/antigravity/agyhub_summaries_proto.pb` (con ricalcolo delle lunghezze varint Protobuf del submessage workspace),
+     - `~/.gemini/antigravity/conversations/<cid>.db` (tabella `trajectory_metadata_blob`),
+     - `~/.gemini/antigravity/antigravity_manager_overrides.json`.
+     > **Nota sulla UI nativa di Antigravity**: Poiché la sidebar nativa di Antigravity mantiene in cache la lista iniziale nel workbench, dopo lo spostamento diretto basta cliccare una volta sulla conversazione nella sidebar di Antigravity affinché ricarichi la traiettoria (`LoadTrajectory`) e si sposti visivamente sotto il nuovo progetto.
+   - **Modalità 2 — Trapianto completo in una Conversazione Sentinella (`stile transplant_chat.py`)**: Copia le 5 tabelle SQLite della traiettoria (`steps`, `gen_metadata`, `executor_metadata`, `parent_references`, `battle_mode_infos`) da `<src>.db` a `<dst>.db`, clona l'intera cartella `brain/<src>/` in `brain/<dst>/`, aggiorna il titolo in `annotations/<dst>.pbtxt` e permette opzionalmente di rimuovere la conversazione sorgente.
+3. **Eliminazione Conversazioni con Popup Modale e Backup Automatico (`Delete Conversation`)**:
+   - Mostra un popup modale di conferma con il riepilogo di ID, progetto, step, artefatti ed eventuali subagenti figli.
+   - Permette di scegliere tra **`Elimina (con Backup)`** ed **`Elimina definitivamente (senza Backup)`**, rimuovendo `conversations/<cid>.db`, `annotations/<cid>.pbtxt` e `brain/<cid>/`.
+4. **Sistema di Backup Pulito (`~/.gemini/antigravity/backups/`) e Pulizia Legacy**:
+   - Prima di ogni eliminazione, spostamento o trapianto, l'estensione salva uno snapshot completo (`.db`, `.pbtxt`, `brain/` e `manifest.json`) in `~/.gemini/antigravity/backups/<YYYYMMDD_HHMMSS>_<op>_<cid>/`, evitando di lasciare file `.db.backup_*` dentro `conversations/` o `brain/`.
+   - Include il comando **`Antigravity: Clean Up Legacy Backup Files (.backup_*)`** per individuare e rimuovere con conferma i vecchi file `.db.backup_*` e le cartelle `*_backup_*` generati in passato da `transplant_chat.py`.
+5. **Icone Tematiche Colorate e Indicatori Temporali in Giallo**:
+   - Icone colorate tramite `vscode.ThemeColor` (`charts.blue` per progetti/artifacts, `charts.yellow` per conversazioni/customizations, `charts.purple` per subagents, `charts.orange` per viewer/archivio, `charts.green` per scratch).
+   - **Tempo di ultimo aggiornamento**: Mostrato accanto a ogni conversazione (`🕒 2d`, `5d`, `1mo`) ed evidenziato in **giallo** (`#eab308` / `--vscode-charts-yellow`) nel **Conversation Viewer**.
+6. **Pannello Interattivo `Conversation Viewer` (Webview) e Ricerca Full-Text Globale**:
+   - Visualizza l'intera timeline (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`) risolvendo automaticamente `truncated_fields` da `transcript_full.jsonl`, con filtro in tempo reale e ricerca globale su tutti i `transcript.jsonl` e `.md`.
 
-1. Imposta la cartella `C:\Users\GNTMNL71H\.gemini\antigravity\scratch\vscode-antigravity-manager` come **Workspace attivo** in VS Code / Antigravity IDE.
-2. Installa le dipendenze e compila il progetto:
+---
+
+## 🗄️ Architettura dello Storage di Google Antigravity su Disco
+
+| Percorso | Formato | Contenuto e Ruolo |
+| :--- | :--- | :--- |
+| `~/.gemini/config/projects/<project-uuid>.json` | JSON | Definisce ciascun progetto registrato (`id`, `name`) e l'elenco delle risorse in `projectResources.resources[]` (`folderUri` o `gitFolder.folderUri`). Il file `outside-of-project.json` rappresenta il contenitore per le conversazioni fuori progetto. |
+| `~/.gemini/antigravity/annotations/<cid>.pbtxt` | Protobuf Text | Contiene il titolo ufficiale mostrato nella sidebar (`title: "..."`) e il timestamp `last_user_view_time: {seconds: ...}`. |
+| `~/.gemini/antigravity/agyhub_summaries_proto.pb` | Protobuf Binario | Mappa `conversation_id -> Record` contenente il titolo, il `project_id` (`<project-uuid>` o `outside-of-project`), i timestamp Protobuf e gli URI del workspace (`file:///...`). |
+| `~/.gemini/antigravity/conversation_summaries.db` | SQLite / Protobuf | Database di fallback utilizzato insieme a `agyhub_summaries_proto.pb` per risolvere l'associazione `conversation_id -> project_id`. |
+| `~/.gemini/antigravity/conversations/<cid>.db` | SQLite | Database locale della traiettoria della conversazione (tabelle `steps`, `gen_metadata`, `executor_metadata`, `parent_references`, `battle_mode_infos`). |
+| `~/.gemini/antigravity/brain/<cid>/` | Directory | Contiene gli **Artifacts** (`.md`), la sottocartella `scratch/` e i log JSONL in `.system_generated/logs/transcript.jsonl` e `transcript_full.jsonl`. |
+| `~/.gemini/antigravity/backups/` | Directory | Cartella creata dall'estensione per conservare in modo ordinato i backup di sicurezza prima di cancellazioni o trapianti. |
+
+---
+
+## 🧩 Struttura del Codice Sorgente (`src/`)
+
+Tutti i file sorgente sono interamente documentati con commenti JSDoc e inline in italiano:
+
+- [`src/types.ts`](src/types.ts): Interfacce TypeScript del modello di dominio (`ProjectInfo`, `ConversationSummary`, `ArtifactInfo`, `TranscriptStep`, `TranscriptToolCall`, `TranscriptMedia`).
+- [`src/services/antigravityDataService.ts`](src/services/antigravityDataService.ts): Servizio core di accesso al filesystem, parsing di `.json`, `.pbtxt`, Protobuf binari (`.pb` / `.db`) e `.jsonl`, oltre a backup, cancellazione, spostamento e trapianto SQLite.
+- [`src/providers/projectsTreeProvider.ts`](src/providers/projectsTreeProvider.ts): Implementazione di `ProjectsTreeProvider` (`vscode.TreeDataProvider`) per la vista gerarchica `Projects & Conversations` e di `AntigravityDecorationProvider` (`vscode.FileDecorationProvider`).
+- [`src/providers/conversationsTreeProvider.ts`](src/providers/conversationsTreeProvider.ts): Provider secondario dedicato alle conversazioni standalone.
+- [`src/webview/conversationWebviewPanel.ts`](src/webview/conversationWebviewPanel.ts): Gestione del pannello Webview interattivo per l'ispezione degli step della conversazione, con indicatori temporali in giallo e filtri dinamici.
+- [`src/extension.ts`](src/extension.ts): Entry point dell'estensione (`activate` / `deactivate`) e registrazione di tutti i comandi e listener di configurazione.
+
+---
+
+## ⚙️ Impostazioni (`Settings`)
+
+| Impostazione | Tipo | Default | Descrizione |
+| :--- | :--- | :--- | :--- |
+| `antigravityManager.appDataPath` | `string` | `""` | Percorso personalizzato per `~/.gemini/antigravity` (se vuoto, usa `<HOME>/.gemini/antigravity`). |
+| `antigravityManager.additionalProjectPaths` | `string[]` | `[]` | Elenco di cartelle progetto aggiuntive da mostrare nella vista Projects. |
+| `antigravityManager.useFullTranscript` | `boolean` | `true` | Risolve automaticamente i campi troncati leggendo da `transcript_full.jsonl`. |
+| `antigravityManager.hideSubagentsInRoot` | `boolean` | `true` | Nasconde i subagenti dal livello principale mostrandoli annidati sotto la conversazione madre. |
+| `antigravityManager.yellowConversationBadge` | `boolean` | `false` | Se attivo, applica una `FileDecoration` gialla (`charts.yellow`) con badge compatto (`2d`, `5d`, `1M`) sulle conversazioni nella TreeView. |
+| `antigravityManager.backupBeforeModify` | `boolean` | `true` | Crea automaticamente un backup completo in `~/.gemini/antigravity/backups/` prima di eliminare, spostare o trapiantare una conversazione. |
+
+---
+
+## 🚀 Compilazione ed Esecuzione (Debug)
+
+1. Clona il repository e apri la cartella del progetto (`vscode-antigravity-manager`) in VS Code.
+2. Installa le dipendenze e compila il codice TypeScript:
    ```bash
    npm install
    npm run compile
    ```
-3. Premi **`F5`** per avviare la finestra **Extension Development Host** con l'estensione caricata.
-
+3. Premi **`F5`** per avviare la finestra **Extension Development Host** con l'estensione attiva.

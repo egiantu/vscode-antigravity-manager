@@ -1,8 +1,8 @@
 {
   "name": "vscode-antigravity-manager",
   "displayName": "Antigravity Conversations & Projects Manager",
-  "description": "Esplora e gestisci le conversazioni (brain, transcript.jsonl, artefatti) e i progetti di Google Antigravity direttamente in VS Code.",
-  "version": "0.1.0",
+  "description": "Esplora e gestisci i Projects e le Conversations di Google Antigravity direttamente in VS Code.",
+  "version": "0.3.0",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -10,7 +10,6 @@
     "Other"
   ],
   "activationEvents": [
-    "onView:antigravityConversations",
     "onView:antigravityProjects",
     "onCommand:antigravityManager.searchConversations"
   ],
@@ -21,32 +20,28 @@
         {
           "id": "antigravity-explorer",
           "title": "Antigravity Manager",
-          "icon": "$(hubot)"
+          "icon": "resources/antigravity.svg"
         }
       ]
     },
     "views": {
       "antigravity-explorer": [
         {
-          "id": "antigravityConversations",
-          "name": "Conversations (Brain)"
-        },
-        {
           "id": "antigravityProjects",
-          "name": "Projects & Workspaces"
+          "name": "Projects & Conversations"
         }
       ]
     },
     "commands": [
       {
         "command": "antigravityManager.refreshConversations",
-        "title": "Refresh Conversations",
+        "title": "Refresh All",
         "category": "Antigravity",
         "icon": "$(refresh)"
       },
       {
         "command": "antigravityManager.refreshProjects",
-        "title": "Refresh Projects",
+        "title": "Refresh",
         "category": "Antigravity",
         "icon": "$(refresh)"
       },
@@ -57,10 +52,40 @@
         "icon": "$(comment-discussion)"
       },
       {
+        "command": "antigravityManager.renameConversation",
+        "title": "Rename Conversation Title",
+        "category": "Antigravity",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "antigravityManager.moveConversation",
+        "title": "Move / Transplant Conversation to Project...",
+        "category": "Antigravity",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "antigravityManager.deleteConversation",
+        "title": "Delete Conversation...",
+        "category": "Antigravity",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "antigravityManager.cleanupLegacyBackups",
+        "title": "Clean Up Legacy Backup Files (.backup_*)",
+        "category": "Antigravity",
+        "icon": "$(clear-all)"
+      },
+      {
         "command": "antigravityManager.openTranscriptFile",
         "title": "Open Raw transcript.jsonl",
         "category": "Antigravity",
         "icon": "$(json)"
+      },
+      {
+        "command": "antigravityManager.openAnnotationFile",
+        "title": "Open Annotation (.pbtxt)",
+        "category": "Antigravity",
+        "icon": "$(symbol-property)"
       },
       {
         "command": "antigravityManager.searchConversations",
@@ -91,44 +116,74 @@
       "view/title": [
         {
           "command": "antigravityManager.searchConversations",
-          "when": "view == antigravityConversations",
+          "when": "view == antigravityProjects",
           "group": "navigation@1"
-        },
-        {
-          "command": "antigravityManager.refreshConversations",
-          "when": "view == antigravityConversations",
-          "group": "navigation@2"
         },
         {
           "command": "antigravityManager.addProjectFolder",
           "when": "view == antigravityProjects",
-          "group": "navigation@1"
+          "group": "navigation@2"
         },
         {
           "command": "antigravityManager.refreshProjects",
           "when": "view == antigravityProjects",
-          "group": "navigation@2"
+          "group": "navigation@3"
+        },
+        {
+          "command": "antigravityManager.cleanupLegacyBackups",
+          "when": "view == antigravityProjects",
+          "group": "1_maintenance@1"
         }
       ],
       "view/item/context": [
         {
           "command": "antigravityManager.openConversationWebview",
-          "when": "view == antigravityConversations && viewItem == conversation",
+          "when": "viewItem == conversation",
           "group": "inline@1"
         },
         {
-          "command": "antigravityManager.openTranscriptFile",
-          "when": "view == antigravityConversations && viewItem == conversation",
+          "command": "antigravityManager.renameConversation",
+          "when": "viewItem == conversation",
           "group": "inline@2"
         },
         {
+          "command": "antigravityManager.moveConversation",
+          "when": "viewItem == conversation",
+          "group": "inline@3"
+        },
+        {
+          "command": "antigravityManager.deleteConversation",
+          "when": "viewItem == conversation",
+          "group": "inline@4"
+        },
+        {
+          "command": "antigravityManager.openTranscriptFile",
+          "when": "viewItem == conversation",
+          "group": "1_inspect@1"
+        },
+        {
+          "command": "antigravityManager.openAnnotationFile",
+          "when": "viewItem == conversation",
+          "group": "1_inspect@2"
+        },
+        {
+          "command": "antigravityManager.moveConversation",
+          "when": "viewItem == conversation",
+          "group": "2_manage@1"
+        },
+        {
+          "command": "antigravityManager.deleteConversation",
+          "when": "viewItem == conversation",
+          "group": "2_manage@2"
+        },
+        {
           "command": "antigravityManager.openProjectNewWindow",
-          "when": "view == antigravityProjects && viewItem == project",
+          "when": "viewItem == project",
           "group": "inline@1"
         },
         {
           "command": "antigravityManager.openProjectFolder",
-          "when": "view == antigravityProjects && viewItem == project",
+          "when": "viewItem == project",
           "group": "navigation@1"
         }
       ]
@@ -147,12 +202,27 @@
             "type": "string"
           },
           "default": [],
-          "description": "Percorsi aggiuntivi di progetti/workspace gestiti con Antigravity (oltre a ~/.gemini/antigravity/scratch)."
+          "description": "Percorsi aggiuntivi di progetti/workspace gestiti con Antigravity (oltre a ~/.gemini/config/projects)."
         },
         "antigravityManager.useFullTranscript": {
           "type": "boolean",
           "default": true,
           "description": "Legge da transcript_full.jsonl quando una riga di transcript.jsonl contiene truncated_fields."
+        },
+        "antigravityManager.hideSubagentsInRoot": {
+          "type": "boolean",
+          "default": true,
+          "description": "Nasconde le conversazioni dei subagenti dalla lista principale (vengono raggruppate dentro la conversazione padre)."
+        },
+        "antigravityManager.yellowConversationBadge": {
+          "type": "boolean",
+          "default": false,
+          "description": "Applica una FileDecoration gialla (charts.yellow) alle conversazioni nella TreeView (colora in giallo il badge a 2 caratteri e il titolo della conversazione)."
+        },
+        "antigravityManager.backupBeforeModify": {
+          "type": "boolean",
+          "default": true,
+          "description": "Crea automaticamente un backup completo in ~/.gemini/antigravity/backups/ prima di eliminare, spostare o trapiantare una conversazione."
         }
       }
     }
