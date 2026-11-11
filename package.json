@@ -1,8 +1,10 @@
 {
   "name": "vscode-antigravity-manager",
+  "publisher": "antigravity-tools",
   "displayName": "Antigravity Conversations & Projects Manager",
   "description": "Esplora e gestisci i Projects e le Conversations di Google Antigravity direttamente in VS Code.",
   "version": "0.3.0",
+  "license": "MIT",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -230,7 +232,8 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
-    "watch": "tsc -watch -p ./"
+    "watch": "tsc -watch -p ./",
+    "package": "vsce package --allow-missing-repository"
   },
   "devDependencies": {
     "@types/node": "^20.x",

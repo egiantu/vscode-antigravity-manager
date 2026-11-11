@@ -77,8 +77,9 @@ Tutti i file sorgente sono interamente documentati con commenti JSDoc e inline i
 
 ---
 
-## 🚀 Compilazione ed Esecuzione (Debug)
+## 🚀 Compilazione, Debug e Installazione Permanente
 
+### 1. Esecuzione in modalità Debug (`F5`)
 1. Clona il repository e apri la cartella del progetto (`vscode-antigravity-manager`) in VS Code.
 2. Installa le dipendenze e compila il codice TypeScript:
    ```bash
@@ -86,3 +87,25 @@ Tutti i file sorgente sono interamente documentati con commenti JSDoc e inline i
    npm run compile
    ```
 3. Premi **`F5`** per avviare la finestra **Extension Development Host** con l'estensione attiva.
+
+### 2. Installazione Permanente (senza Debug) tramite pacchetto `.vsix`
+Per avere l'icona **Antigravity Manager** sempre presente nella barra a sinistra (Activity Bar) di VS Code o di Antigravity IDE:
+
+1. Genera il pacchetto `.vsix` dalla cartella del progetto:
+   ```bash
+   npx @vscode/vsce package --allow-missing-repository
+   ```
+   *(oppure `npm run package` se `@vscode/vsce` è installato)*. Verrà creato il file `vscode-antigravity-manager-0.3.0.vsix`.
+2. In VS Code / Antigravity IDE:
+   - Apri la vista **Extensions** (`Ctrl+Shift+X`), clicca sul menu **`...`** in alto a destra e scegli **`Install from VSIX...`** (oppure apri la Command Palette con `Ctrl+Shift+P` e cerca **`Extensions: Install from VSIX...`**).
+   - Seleziona il file `vscode-antigravity-manager-0.3.0.vsix`.
+
+### 3. Alternativa Rapida: Link Simbolico / Copia nella cartella `extensions`
+Se vuoi che ogni modifica compilata con `npm run compile` sia subito attiva senza rigenerare il `.vsix`, puoi copiare (o creare un junction link su Windows) la cartella del progetto dentro la directory delle estensioni utente:
+- **Per VS Code**: `%USERPROFILE%\.vscode\extensions\vscode-antigravity-manager-0.3.0`
+- **Per Antigravity IDE**: `%USERPROFILE%\.antigravity\extensions\vscode-antigravity-manager-0.3.0`
+
+Esempio in PowerShell (crea un collegamento diretto `Junction` senza duplicare i file):
+```powershell
+New-Item -ItemType Junction -Path "$HOME\.antigravity\extensions\vscode-antigravity-manager-0.3.0" -Target "c:\path\to\vscode-antigravity-manager"
+```
