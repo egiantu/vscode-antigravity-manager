@@ -37,6 +37,7 @@ import {
   ArtifactInfo,
   ConversationSummary,
   ProjectInfo,
+  TokenUsageSummary,
   TranscriptStep,
 } from '../types';
 
@@ -1380,8 +1381,11 @@ print(json.dumps(copied))
       let parentId: string | undefined;
       let firstPromptSnippet = '';
       let stepCount = 0;
+      let inputTokens = 0;
+      let cacheReadTokens = 0;
+      let outputTokens = 0;
 
-      // Se esiste transcript.jsonl, conta gli step, verifica se è un subagente e recupera il primo prompt
+      // Se esiste transcript.jsonl, conta gli step, somma i token, verifica se è un subagente e recupera il primo prompt
       if (fs.existsSync(transcriptPath)) {
         try {
           const tStat = await fs.promises.stat(transcriptPath);
@@ -1398,6 +1402,27 @@ print(json.dumps(copied))
           for (let idx = 0; idx < lines.length; idx++) {
             try {
               const step = JSON.parse(lines[idx]) as TranscriptStep;
+              if (
+                typeof step.input_tokens === 'number' &&
+                Number.isFinite(step.input_tokens) &&
+                step.input_tokens > 0
+              ) {
+                inputTokens += step.input_tokens;
+              }
+              if (
+                typeof step.cache_read_tokens === 'number' &&
+                Number.isFinite(step.cache_read_tokens) &&
+                step.cache_read_tokens > 0
+              ) {
+                cacheReadTokens += step.cache_read_tokens;
+              }
+              if (
+                typeof step.output_tokens === 'number' &&
+                Number.isFinite(step.output_tokens) &&
+                step.output_tokens > 0
+              ) {
+                outputTokens += step.output_tokens;
+              }
               const stepIdx = step.step_index ?? idx;
               if (stepIdx === 0 && step.created_at) {
                 const parsedDate = new Date(step.created_at);
@@ -1507,6 +1532,13 @@ print(json.dumps(copied))
       const scratchDir = path.join(convFolder, 'scratch');
       const scratchFiles = await this.readArtifactsInDir(scratchDir, true);
 
+      const tokenUsage: TokenUsageSummary = {
+        inputTokens,
+        cacheReadTokens,
+        outputTokens,
+        totalTokens: inputTokens + cacheReadTokens + outputTokens,
+      };
+
       allMap.set(cid, {
         id: cid,
         title: displayTitle,
@@ -1526,6 +1558,8 @@ print(json.dumps(copied))
         createdAt,
         updatedAt,
         stepCount,
+        tokenUsage,
+        totalTokensWithSubagents: tokenUsage.totalTokens,
         artifacts,
         scratchFiles,
       });
@@ -1539,10 +1573,16 @@ print(json.dumps(copied))
       }
     }
 
-    // Ordina i subagenti di ciascuna conversazione dal più recente
+    // Ordina i subagenti di ciascuna conversazione dal più recente e calcola il totale token inclusi i subagenti
     for (const conv of allMap.values()) {
       conv.subagents.sort(
         (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime()
+      );
+    }
+    for (const conv of allMap.values()) {
+      conv.totalTokensWithSubagents = this.computeTotalTokensWithSubagents(
+        conv,
+        new Set<string>()
       );
     }
 
@@ -1775,6 +1815,42 @@ print(json.dumps(copied))
     });
 
     return projects;
+  }
+
+  /**
+   * Formatta un conteggio di token in forma compatta leggibile (es. `850`, `14.6k`, `125k`, `1.25M`).
+   */
+  public formatCompactTokenCount(tokens: number): string {
+    if (!Number.isFinite(tokens) || tokens <= 0) {
+      return '0';
+    }
+    if (tokens < 1_000) {
+      return `${Math.round(tokens)}`;
+    }
+    if (tokens < 1_000_000) {
+      const k = tokens / 1_000;
+      return `${k.toFixed(k >= 100 ? 0 : 1).replace(/\.0$/, '')}k`;
+    }
+    const m = tokens / 1_000_000;
+    return `${m.toFixed(m >= 10 ? 1 : 2).replace(/\.?0+$/, '')}M`;
+  }
+
+  /**
+   * Calcola ricorsivamente il totale dei token di una conversazione includendo eventuali subagenti annidati.
+   */
+  private computeTotalTokensWithSubagents(
+    conv: ConversationSummary,
+    visited: Set<string>
+  ): number {
+    if (visited.has(conv.id)) {
+      return 0;
+    }
+    visited.add(conv.id);
+    let total = conv.tokenUsage.totalTokens;
+    for (const sub of conv.subagents) {
+      total += this.computeTotalTokensWithSubagents(sub, visited);
+    }
+    return total;
   }
 
   /**

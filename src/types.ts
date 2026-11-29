@@ -75,6 +75,20 @@ export interface TranscriptStep {
 }
 
 /**
+ * Riepilogo dei token consumati da una conversazione (somma degli step `PLANNER_RESPONSE`).
+ */
+export interface TokenUsageSummary {
+  /** Totale token di input freschi consumati. */
+  inputTokens: number;
+  /** Totale token letti dalla cache. */
+  cacheReadTokens: number;
+  /** Totale token di output generati. */
+  outputTokens: number;
+  /** Somma complessiva (`inputTokens + cacheReadTokens + outputTokens`). */
+  totalTokens: number;
+}
+
+/**
  * Descrive un file generato dall'agente nella cartella `brain/<cid>/` (Artifact Markdown/immagine)
  * oppure nella sottocartella `brain/<cid>/scratch/` (Scratch File temporaneo).
  */
@@ -130,6 +144,10 @@ export interface ConversationSummary {
   updatedAt: Date;
   /** Numero totale di step registrati in `transcript.jsonl`. */
   stepCount: number;
+  /** Riepilogo dei token consumati direttamente da questa conversazione (esclusi eventuali subagenti). */
+  tokenUsage: TokenUsageSummary;
+  /** Totale complessivo dei token consumati da questa conversazione inclusi tutti i subagenti figli. */
+  totalTokensWithSubagents: number;
   /** Elenco degli artefatti salvati nella cartella `brain/<cid>/`. */
   artifacts: ArtifactInfo[];
   /** Elenco dei file temporanei salvati in `brain/<cid>/scratch/`. */

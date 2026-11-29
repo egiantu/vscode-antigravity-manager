@@ -177,13 +177,34 @@ export class ProjectsTreeProvider
       case 'conversation': {
         const conv = element.conversation;
         const ageText = this.dataService.formatRelativeAge(conv.updatedAt);
+        const displayTokens = conv.isSubagent
+          ? conv.tokenUsage.totalTokens
+          : conv.totalTokensWithSubagents;
+        const tokenPart =
+          displayTokens > 0
+            ? ` · 🪙 ${this.dataService.formatCompactTokenCount(displayTokens)}`
+            : '';
+
         const item = new vscode.TreeItem(
           conv.title,
           vscode.TreeItemCollapsibleState.Collapsed
         );
         item.contextValue = 'conversation';
-        // Tempo trascorso dall'ultimo aggiornamento (es. "2d", "5d", "1mo", "now")
-        item.description = `🕒 ${ageText}`;
+        // Tempo trascorso dall'ultimo aggiornamento e totale token (es. "🕒 2d · 🪙 14.6k")
+        item.description = `🕒 ${ageText}${tokenPart}`;
+
+        const tokenLines: string[] = [];
+        if (conv.tokenUsage.totalTokens > 0 || conv.totalTokensWithSubagents > 0) {
+          tokenLines.push(
+            `- **Token (chat):** \`${conv.tokenUsage.totalTokens.toLocaleString()}\` (in: \`${conv.tokenUsage.inputTokens.toLocaleString()}\`, cache: \`${conv.tokenUsage.cacheReadTokens.toLocaleString()}\`, out: \`${conv.tokenUsage.outputTokens.toLocaleString()}\`)`
+          );
+          if (!conv.isSubagent && conv.subagents.length > 0) {
+            tokenLines.push(
+              `- **Token (con subagents):** \`${conv.totalTokensWithSubagents.toLocaleString()}\``
+            );
+          }
+        }
+
         item.tooltip = new vscode.MarkdownString(
           `**💬 ${conv.title}**\n\n` +
             `- **Ultimo aggiornamento:** \`${ageText}\` (${conv.updatedAt.toLocaleString()})\n` +
@@ -191,7 +212,8 @@ export class ProjectsTreeProvider
             `- **Project:** ${conv.projectName || 'Conversations'}\n` +
             `- **Steps:** ${conv.stepCount}\n` +
             `- **Artifacts:** ${conv.artifacts.length}\n` +
-            `- **Subagents:** ${conv.subagents.length}`
+            `- **Subagents:** ${conv.subagents.length}` +
+            (tokenLines.length > 0 ? `\n${tokenLines.join('\n')}` : '')
         );
 
         // Icona gialla (`charts.yellow`) per le conversazioni standard e viola (`charts.purple`) per i subagent
@@ -270,12 +292,25 @@ export class ProjectsTreeProvider
 
       case 'subagentsGroup': {
         const count = element.conversation.subagents.length;
+        const subagentsTokens = element.conversation.subagents.reduce(
+          (sum, sub) => sum + sub.totalTokensWithSubagents,
+          0
+        );
+        const tokenPart =
+          subagentsTokens > 0
+            ? ` · 🪙 ${this.dataService.formatCompactTokenCount(subagentsTokens)}`
+            : '';
         const item = new vscode.TreeItem(
           'Subagents',
           vscode.TreeItemCollapsibleState.Collapsed
         );
         item.contextValue = 'subagentsGroup';
-        item.description = `(${count})`;
+        item.description = `(${count})${tokenPart}`;
+        if (subagentsTokens > 0) {
+          item.tooltip = new vscode.MarkdownString(
+            `**🤖 Subagents (${count})**\n\n- **Token totali consumati:** \`${subagentsTokens.toLocaleString()}\``
+          );
+        }
         item.iconPath = new vscode.ThemeIcon(
           'organization',
           new vscode.ThemeColor('charts.purple')

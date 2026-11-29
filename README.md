@@ -13,7 +13,7 @@ Estensione per Visual Studio Code e Antigravity IDE progettata per esplorare, is
      - 📖 **Open Conversation Viewer** (con il numero totale di step tra parentesi)
      - 📄 **Artifacts `(N)`**: tutti i documenti `.md` e media generati in `brain/<conversation-id>/`
      - 🧪 **Scratch Files `(N)`**: script e file temporanei creati in `brain/<conversation-id>/scratch/`
-     - 🤖 **Subagents `(N)`**: sotto-conversazioni invocate tramite `invoke_subagent`
+     - 🤖 **Subagents `(N) · 🪙 <token>`**: sotto-conversazioni invocate tramite `invoke_subagent`, con il totale dei token consumati sia sul gruppo sia su ciascun subagente
    - **Customizzazioni `.agents Customizations (N)`**: Rileva automaticamente regole e `SKILL.md` presenti nella cartella `.agents/` di ciascun progetto.
 2. **Spostamento e Trapianto Conversazioni tra Progetti (`Move / Transplant Conversation`)**:
    - **Modalità 1 — Spostamento diretto (`Riassegna Progetto`)**: Riassegna istantaneamente la conversazione a un altro progetto (o a `Outside of Project`), aggiornando:
@@ -29,9 +29,9 @@ Estensione per Visual Studio Code e Antigravity IDE progettata per esplorare, is
 4. **Sistema di Backup Pulito (`~/.gemini/antigravity/backups/`) e Pulizia Legacy**:
    - Prima di ogni eliminazione, spostamento o trapianto, l'estensione salva uno snapshot completo (`.db`, `.pbtxt`, `brain/` e `manifest.json`) in `~/.gemini/antigravity/backups/<YYYYMMDD_HHMMSS>_<op>_<cid>/`, evitando di lasciare file `.db.backup_*` dentro `conversations/` o `brain/`.
    - Include il comando **`Antigravity: Clean Up Legacy Backup Files (.backup_*)`** per individuare e rimuovere con conferma i vecchi file `.db.backup_*` e le cartelle `*_backup_*` generati in passato da `transplant_chat.py`.
-5. **Icone Tematiche Colorate e Indicatori Temporali in Giallo**:
+5. **Icone Tematiche Colorate, Indicatori Temporali e Consumo Token**:
    - Icone colorate tramite `vscode.ThemeColor` (`charts.blue` per progetti/artifacts, `charts.yellow` per conversazioni/customizations, `charts.purple` per subagents, `charts.orange` per viewer/archivio, `charts.green` per scratch).
-   - **Tempo di ultimo aggiornamento**: Mostrato accanto a ogni conversazione (`🕒 2d`, `5d`, `1mo`) ed evidenziato in **giallo** (`#eab308` / `--vscode-charts-yellow`) nel **Conversation Viewer**.
+   - **Tempo di ultimo aggiornamento e Token consumati**: Accanto a ogni conversazione vengono mostrati il tempo trascorso e il totale compatto dei token consumati (`🕒 2d · 🪙 14.6k`), calcolato sommando `input_tokens`, `cache_read_tokens` e `output_tokens` da `transcript.jsonl` (inclusi gli eventuali subagenti per le chat principali, e separatamente per ogni subagente). Nel tooltip è disponibile il dettaglio completo (`in`, `cache`, `out`, totale con subagenti), mentre nel **Conversation Viewer** il timestamp è evidenziato in **giallo** (`#eab308` / `--vscode-charts-yellow`).
 6. **Pannello Interattivo `Conversation Viewer` (Webview) e Ricerca Full-Text Globale**:
    - Visualizza l'intera timeline (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`) risolvendo automaticamente `truncated_fields` da `transcript_full.jsonl`, con filtro in tempo reale e ricerca globale su tutti i `transcript.jsonl` e `.md`.
 
@@ -55,7 +55,7 @@ Estensione per Visual Studio Code e Antigravity IDE progettata per esplorare, is
 
 Tutti i file sorgente sono interamente documentati con commenti JSDoc e inline in italiano:
 
-- [`src/types.ts`](src/types.ts): Interfacce TypeScript del modello di dominio (`ProjectInfo`, `ConversationSummary`, `ArtifactInfo`, `TranscriptStep`, `TranscriptToolCall`, `TranscriptMedia`).
+- [`src/types.ts`](src/types.ts): Interfacce TypeScript del modello di dominio (`ProjectInfo`, `ConversationSummary`, `TokenUsageSummary`, `ArtifactInfo`, `TranscriptStep`, `TranscriptToolCall`, `TranscriptMedia`).
 - [`src/services/antigravityDataService.ts`](src/services/antigravityDataService.ts): Servizio core di accesso al filesystem, parsing di `.json`, `.pbtxt`, Protobuf binari (`.pb` / `.db`) e `.jsonl`, oltre a backup, cancellazione, spostamento e trapianto SQLite.
 - [`src/providers/projectsTreeProvider.ts`](src/providers/projectsTreeProvider.ts): Implementazione di `ProjectsTreeProvider` (`vscode.TreeDataProvider`) per la vista gerarchica `Projects & Conversations` e di `AntigravityDecorationProvider` (`vscode.FileDecorationProvider`).
 - [`src/providers/conversationsTreeProvider.ts`](src/providers/conversationsTreeProvider.ts): Provider secondario dedicato alle conversazioni standalone.
