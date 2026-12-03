@@ -165,15 +165,17 @@ export interface ProjectInfo {
   id: string;
   /** Nome del progetto (es. `backend-service`, `legacy-core`, `web-portal`). */
   name: string;
-  /** Percorso locale sul filesystem della cartella principale del progetto. */
+  /** Percorso locale sul filesystem della cartella principale del progetto (`folderPaths[0]`). */
   folderPath: string;
+  /** Elenco di tutti i percorsi locali sul filesystem associati alle risorse del progetto (`folderUris`). */
+  folderPaths: string[];
   /** Elenco degli URI (`file:///...`) associati alle risorse del progetto. */
   folderUris: string[];
   /** Origine del progetto: configurazione nativa Antigravity (`antigravity-config`), `scratch` o `custom`. */
   source: 'antigravity-config' | 'scratch' | 'custom';
-  /** `true` se nella radice del progetto è presente la cartella `.agents/` con regole o skill. */
+  /** `true` se in almeno una delle cartelle del progetto sono presenti regole o skill di customizzazione. */
   hasAgentsCustomization: boolean;
-  /** Elenco dei percorsi assoluti dei file di customizzazione trovati in `<project>/.agents/`. */
+  /** Elenco dei percorsi assoluti dei file di customizzazione trovati in tutte le cartelle del progetto. */
   customizationFiles: string[];
   /** Conversazioni appartenenti a questo progetto, ordinate dalla più recente. */
   conversations: ConversationSummary[];
@@ -182,20 +184,24 @@ export interface ProjectInfo {
 }
 
 /**
- * Descrive un singolo file di customizzazione (`.agents/`) arricchito con data di modifica
- * e riferimento al progetto proprietario, utilizzato nella vista inversa delle risorse.
+ * Descrive un singolo file di customizzazione (di progetto o globale in `~/.gemini/`) arricchito
+ * con data di modifica e riferimento opzionale al progetto proprietario, utilizzato nella vista inversa delle risorse.
  */
 export interface CustomizationFileInfo {
-  /** Nome base del file (es. `SKILL.md`, `coding-rules.md`). */
+  /** Nome base del file (es. `SKILL.md`, `AGENTS.md`, `coding-rules.md`). */
   name: string;
-  /** Percorso relativo rispetto alla radice del progetto (es. `.agents/rules/coding.md`). */
+  /** Percorso relativo rispetto alla cartella sorgente che contiene il file (es. `.agents/rules/coding.md` o `AGENTS.md`). */
   relativePath: string;
   /** Percorso assoluto del file sul disco. */
   filePath: string;
+  /** Percorso assoluto della cartella radice (del progetto o `~/.gemini`) da cui proviene il file. */
+  sourceFolderPath: string;
   /** Data di ultima modifica del file (`mtime`). */
   updatedAt: Date;
-  /** Progetto a cui appartiene questo file di customizzazione. */
-  project: ProjectInfo;
+  /** `true` se il file appartiene alle regole/skill globali utente (`~/.gemini/`), `false` se appartiene a un progetto. */
+  isGlobal: boolean;
+  /** Progetto a cui appartiene questo file di customizzazione (`undefined` quando `isGlobal === true`). */
+  project?: ProjectInfo;
 }
 
 /**

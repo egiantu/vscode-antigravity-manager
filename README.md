@@ -14,13 +14,13 @@ Estensione per Visual Studio Code e Antigravity IDE progettata per esplorare, is
      - 📄 **Artifacts `(N)`**: tutti i documenti `.md` e media generati in `brain/<conversation-id>/`
      - 🧪 **Scratch Files `(N)`**: script e file temporanei creati in `brain/<conversation-id>/scratch/`
      - 🤖 **Subagents `(N) · 🪙 <token>`**: sotto-conversazioni invocate tramite `invoke_subagent`, con il totale dei token consumati sia sul gruppo sia su ciascun subagente
-   - **Customizzazioni `.agents Customizations (N)`**: Rileva automaticamente regole e `SKILL.md` presenti nella cartella `.agents/` di ciascun progetto.
+   - **Customizzazioni `.agents Customizations (N)`**: Rileva automaticamente regole (`AGENTS.md`, `GEMINI.md`, `rules/*.md`) e `SKILL.md` (fino a 2 livelli) su tutte le cartelle (`folderUris`) associate a ciascun progetto, supportando `.agents/`, `.agent/`, `_agents/` e `_agent/`.
 2. **Secondo Pannello ad Albero Inverso `Artifacts & Resources`**:
    - Posizionato subito sotto `Projects & Conversations`, aggrega trasversalmente le risorse di tutti i progetti in cinque categorie radice:
      - 📄 **Artifacts `(N)`**: tutti gli artefatti di tutti i progetti, con indicazione immediata del progetto e della conversazione (`📁 <progetto> · 🕒 <età> · 💬 <chat>`).
      - 🧪 **Scratch Files `(N)`**: tutti i file temporanei in `brain/<cid>/scratch/` di tutti i progetti.
      - 🤖 **Subagents `(N) · 🪙 <token>`**: tutte le esecuzioni di subagenti, con progetto associato, conversazione madre ed espansione completa.
-     - ⚙️ **`.agents` Customizations `(N)`**: tutte le regole e skill `.agents/` di tutti i progetti.
+     - ⚙️ **`.agents` Customizations `(N)`**: tutte le regole e skill di tutti i progetti (scansionate su tutte le `folderUris` del progetto) più una cartella dedicata **`Global (~/.gemini)`** (con icona viola distinta dal blu dei progetti) per le regole e skill globali utente (`~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.gemini/config/`).
      - 🗄️ **Backups `(N)`**: tutti gli snapshot salvati in `~/.gemini/antigravity/backups/`, espandibili per leggere i file salvati (`manifest.json`, `.pbtxt`, `brain/...`), apribili in Esplora File o eliminabili con conferma.
    - **Doppio ordinamento/raggruppamento dalla barra del pannello**: commuta con un clic tra **Lista ordinata per data** (con `📁 Progetto` e `💬 Chat` a fianco) e **Raggruppa per Progetto** (`Group by Project`).
    - **Navigazione rapida verso Conversazione e Progetto**: da ogni Artifact/Scratch/Risorsa è possibile aprire direttamente il **Conversation Viewer** della chat madre o la cartella del **Progetto** di appartenenza (finestra corrente o nuova finestra).

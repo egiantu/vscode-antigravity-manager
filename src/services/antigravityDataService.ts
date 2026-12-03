@@ -140,11 +140,19 @@ export class AntigravityDataService {
   }
 
   /**
+   * Restituisce la directory radice `~/.gemini` dell'utente, utilizzata da Antigravity
+   * per configurazioni globali (`AGENTS.md`, `GEMINI.md`, `config/`).
+   */
+  public getGeminiHomeDir(): string {
+    return path.join(os.homedir(), '.gemini');
+  }
+
+  /**
    * Restituisce il percorso `~/.gemini/config/projects` dove Antigravity memorizza
    * i file `<project-uuid>.json` per ciascun progetto registrato.
    */
   public getProjectsConfigDir(): string {
-    return path.join(os.homedir(), '.gemini', 'config', 'projects');
+    return path.join(this.getGeminiHomeDir(), 'config', 'projects');
   }
 
   /**
@@ -334,19 +342,31 @@ export class AntigravityDataService {
 
   /**
    * Scansiona la directory `~/.gemini/config/projects/*.json` e costruisce una mappa
-   * `projectId -> { id, name, folderUris, folderPath }` per tutti i progetti configurati in Antigravity
+   * `projectId -> { id, name, folderUris, folderPaths, folderPath }` per tutti i progetti configurati in Antigravity
    * (escludendo `outside-of-project.json` che rappresenta l'assenza di progetto).
    */
   public async readConfiguredProjectsMap(): Promise<
     Map<
       string,
-      { id: string; name: string; folderUris: string[]; folderPath: string }
+      {
+        id: string;
+        name: string;
+        folderUris: string[];
+        folderPaths: string[];
+        folderPath: string;
+      }
     >
   > {
     const projectsDir = this.getProjectsConfigDir();
     const map = new Map<
       string,
-      { id: string; name: string; folderUris: string[]; folderPath: string }
+      {
+        id: string;
+        name: string;
+        folderUris: string[];
+        folderPaths: string[];
+        folderPath: string;
+      }
     >();
 
     if (!fs.existsSync(projectsDir)) {
@@ -374,20 +394,34 @@ export class AntigravityDataService {
           const id = parsed.id || path.basename(entry.name, '.json');
           const name = parsed.name || id;
           const folderUris: string[] = [];
+          const folderPaths: string[] = [];
+          const seenPaths = new Set<string>();
 
           // Estrae tutti i folderUri dalle risorse del progetto (sia cartelle semplici che gitFolder)
           const resources = parsed.projectResources?.resources || [];
           for (const r of resources) {
-            const u = r.gitFolder?.folderUri || r.folderUri;
-            if (u && !folderUris.includes(u)) {
-              folderUris.push(u);
+            const candidateUris = [r.gitFolder?.folderUri, r.folderUri];
+            for (const u of candidateUris) {
+              if (!u) {
+                continue;
+              }
+              if (!folderUris.includes(u)) {
+                folderUris.push(u);
+              }
+              const fsPath = this.uriToFsPath(u);
+              if (fsPath) {
+                const normKey = this.normalizeFsKey(fsPath);
+                if (!seenPaths.has(normKey)) {
+                  seenPaths.add(normKey);
+                  folderPaths.push(fsPath);
+                }
+              }
             }
           }
 
-          const folderPath =
-            folderUris.length > 0 ? this.uriToFsPath(folderUris[0]) : '';
+          const folderPath = folderPaths.length > 0 ? folderPaths[0] : '';
 
-          map.set(id, { id, name, folderUris, folderPath });
+          map.set(id, { id, name, folderUris, folderPaths, folderPath });
         } catch {
           // Ignora file JSON malformati o non leggibili
         }
@@ -1865,36 +1899,42 @@ print(json.dumps(copied))
     // 1. Costruisce i ProjectInfo per i progetti ufficiali di Antigravity configurati in ~/.gemini/config/projects/*.json
     for (const [id, cfg] of projectsConfigMap.entries()) {
       const convs = byProjectId.get(id) || [];
-      let hasAgentsCustomization = false;
       const customizationFiles: string[] = [];
+      const seenCustFiles = new Set<string>();
       let updatedAt = new Date(0);
 
       if (convs.length > 0) {
         updatedAt = convs[0].updatedAt;
       }
 
-      if (cfg.folderPath && fs.existsSync(cfg.folderPath)) {
-        seenFolderPaths.add(path.normalize(cfg.folderPath).toLowerCase());
+      // Scansiona TUTTE le cartelle associate al progetto (folderPaths derivate da tutti i folderUris)
+      for (const folderP of cfg.folderPaths) {
+        if (!folderP || !fs.existsSync(folderP)) {
+          continue;
+        }
+        seenFolderPaths.add(this.normalizeFsKey(folderP));
         try {
-          const stat = await fs.promises.stat(cfg.folderPath);
+          const stat = await fs.promises.stat(folderP);
           if (stat.mtime > updatedAt) {
             updatedAt = stat.mtime;
           }
-          // Verifica se il progetto contiene customizzazioni locali in .agents/ (rules, skills, plugins)
-          const agentsDir = path.join(cfg.folderPath, '.agents');
-          if (fs.existsSync(agentsDir)) {
-            hasAgentsCustomization = true;
-            await this.collectFilesRecursive(agentsDir, customizationFiles, 2);
-          }
+          await this.collectWorkspaceCustomizationFiles(
+            folderP,
+            customizationFiles,
+            seenCustFiles
+          );
         } catch {
           // Ignora errori sul filesystem
         }
       }
 
+      const hasAgentsCustomization = customizationFiles.length > 0;
+
       projects.push({
         id,
         name: cfg.name,
         folderPath: cfg.folderPath,
+        folderPaths: cfg.folderPaths,
         folderUris: cfg.folderUris,
         source: 'antigravity-config',
         hasAgentsCustomization,
@@ -1911,7 +1951,7 @@ print(json.dumps(copied))
       if (!customPath || !fs.existsSync(customPath)) {
         continue;
       }
-      const normalized = path.normalize(customPath).toLowerCase();
+      const normalized = this.normalizeFsKey(customPath);
       if (!seenFolderPaths.has(normalized)) {
         seenFolderPaths.add(normalized);
         const info = await this.inspectCustomProjectFolder(
@@ -1997,18 +2037,19 @@ print(json.dumps(copied))
         return null;
       }
 
-      const agentsDir = path.join(folderPath, '.agents');
-      const hasAgentsCustomization = fs.existsSync(agentsDir);
       const customizationFiles: string[] = [];
-
-      if (hasAgentsCustomization) {
-        await this.collectFilesRecursive(agentsDir, customizationFiles, 2);
-      }
+      await this.collectWorkspaceCustomizationFiles(
+        folderPath,
+        customizationFiles,
+        new Set<string>()
+      );
+      const hasAgentsCustomization = customizationFiles.length > 0;
 
       return {
         id: folderPath,
         name: path.basename(folderPath),
         folderPath,
+        folderPaths: [folderPath],
         folderUris: [vscode.Uri.file(folderPath).toString()],
         source,
         hasAgentsCustomization,
@@ -2023,13 +2064,78 @@ print(json.dumps(copied))
   }
 
   /**
+   * Normalizza un percorso sul filesystem per confronti e deduplicazione
+   * (case-insensitive su Windows, case-sensitive su POSIX).
+   */
+  private normalizeFsKey(fsPath: string): string {
+    const resolved = path.resolve(fsPath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+
+  /**
+   * Aggiunge un file alla lista `outFiles` evitando duplicati sul percorso risolto.
+   */
+  private addUniqueFileIfExists(
+    filePath: string,
+    outFiles: string[],
+    seenFiles: Set<string>
+  ): void {
+    if (!fs.existsSync(filePath)) {
+      return;
+    }
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile()) {
+        return;
+      }
+      const key = this.normalizeFsKey(filePath);
+      if (!seenFiles.has(key)) {
+        seenFiles.add(key);
+        outFiles.push(filePath);
+      }
+    } catch {
+      // Ignora errori di accesso sul singolo file
+    }
+  }
+
+  /**
+   * Scansiona una singola cartella di workspace/progetto raccogliendo:
+   * 1. Regole poste nella radice della cartella (`AGENTS.md`, `GEMINI.md`).
+   * 2. Customizzazioni nelle directory ufficiali di Antigravity (`.agents`, `.agent`, `_agents`, `_agent`)
+   *    fino a profondità massima di 2 livelli.
+   */
+  private async collectWorkspaceCustomizationFiles(
+    folderPath: string,
+    outFiles: string[],
+    seenFiles: Set<string>
+  ): Promise<void> {
+    const rootRuleNames = ['AGENTS.md', 'GEMINI.md'];
+    for (const ruleName of rootRuleNames) {
+      this.addUniqueFileIfExists(
+        path.join(folderPath, ruleName),
+        outFiles,
+        seenFiles
+      );
+    }
+
+    const customizationDotDirs = ['.agents', '.agent', '_agents', '_agent'];
+    for (const dirName of customizationDotDirs) {
+      const dotDir = path.join(folderPath, dirName);
+      if (fs.existsSync(dotDir)) {
+        await this.collectFilesRecursive(dotDir, outFiles, 2, seenFiles);
+      }
+    }
+  }
+
+  /**
    * Raccoglie ricorsivamente i file presenti in una directory fino a una profondità massima (`maxDepth`),
-   * utilizzato per elencare regole e skill dentro `<project>/.agents/`.
+   * ignorando file nascosti e copie di archivio `.bak`.
    */
   private async collectFilesRecursive(
     dirPath: string,
     outFiles: string[],
-    maxDepth: number
+    maxDepth: number,
+    seenFiles = new Set<string>()
   ): Promise<void> {
     if (maxDepth < 0 || !fs.existsSync(dirPath)) {
       return;
@@ -2039,11 +2145,23 @@ print(json.dumps(copied))
         withFileTypes: true,
       });
       for (const entry of entries) {
+        if (entry.name.startsWith('.') || entry.name.endsWith('.bak')) {
+          continue;
+        }
         const fullPath = path.join(dirPath, entry.name);
         if (entry.isFile()) {
-          outFiles.push(fullPath);
-        } else if (entry.isDirectory() && !entry.name.startsWith('.')) {
-          await this.collectFilesRecursive(fullPath, outFiles, maxDepth - 1);
+          const key = this.normalizeFsKey(fullPath);
+          if (!seenFiles.has(key)) {
+            seenFiles.add(key);
+            outFiles.push(fullPath);
+          }
+        } else if (entry.isDirectory()) {
+          await this.collectFilesRecursive(
+            fullPath,
+            outFiles,
+            maxDepth - 1,
+            seenFiles
+          );
         }
       }
     } catch {
@@ -2052,26 +2170,166 @@ print(json.dumps(copied))
   }
 
   /**
-   * Restituisce tutti i file di customizzazione `.agents/` di tutti i progetti,
-   * arricchiti con data di modifica (`mtime`) e riferimento al `ProjectInfo` proprietario,
+   * Individua tra le cartelle di un progetto (`candidateFolders`) quella che contiene `filePath`
+   * (usando il match di prefisso più specifico), così da calcolare sempre un percorso relativo pulito
+   * anche quando il progetto ha più `folderUris`.
+   */
+  public resolveOwningFolderPath(
+    candidateFolders: string[],
+    filePath: string
+  ): string {
+    const normTarget = this.normalizeFsKey(filePath);
+    let bestMatch = '';
+    let bestLen = -1;
+
+    for (const folder of candidateFolders) {
+      if (!folder) {
+        continue;
+      }
+      const normFolder = this.normalizeFsKey(folder);
+      const prefix = normFolder.endsWith(path.sep)
+        ? normFolder
+        : normFolder + path.sep;
+      if (normTarget === normFolder || normTarget.startsWith(prefix)) {
+        if (normFolder.length > bestLen) {
+          bestLen = normFolder.length;
+          bestMatch = folder;
+        }
+      }
+    }
+
+    return bestMatch || candidateFolders[0] || '';
+  }
+
+  /**
+   * Raccoglie tutte le regole e skill globali dell'utente definite in `~/.gemini/`:
+   * - `~/.gemini/AGENTS.md` e `~/.gemini/GEMINI.md`
+   * - eventuali `~/.gemini/{.agents,.agent,_agents,_agent}` (fino a 2 livelli)
+   * - `~/.gemini/config/{AGENTS.md,GEMINI.md,rules.json,skills.json,workflows.json}`
+   * - `~/.gemini/config/{rules,skills,workflows,global_workflows,agents}` (fino a 2 livelli da `config/`)
+   * - eventuali `~/.gemini/antigravity/{rules,skills,global_workflows}` (fino a 2 livelli)
+   */
+  public async getGlobalCustomizationFiles(): Promise<CustomizationFileInfo[]> {
+    const geminiHome = this.getGeminiHomeDir();
+    if (!fs.existsSync(geminiHome)) {
+      return [];
+    }
+
+    const rawFiles: string[] = [];
+    const seenFiles = new Set<string>();
+
+    // 1. Regole globali nella radice ~/.gemini/ e dot-dirs globali
+    await this.collectWorkspaceCustomizationFiles(
+      geminiHome,
+      rawFiles,
+      seenFiles
+    );
+
+    // 2. Configurazioni globali ufficiali in ~/.gemini/config/ (escludendo projects/*.json e config.json di stato)
+    const globalConfigDir = path.join(geminiHome, 'config');
+    if (fs.existsSync(globalConfigDir)) {
+      const rootConfigFiles = [
+        'AGENTS.md',
+        'GEMINI.md',
+        'rules.json',
+        'skills.json',
+        'workflows.json',
+      ];
+      for (const fname of rootConfigFiles) {
+        this.addUniqueFileIfExists(
+          path.join(globalConfigDir, fname),
+          rawFiles,
+          seenFiles
+        );
+      }
+
+      const globalSubdirs = [
+        'rules',
+        'skills',
+        'workflows',
+        'global_workflows',
+        'agents',
+      ];
+      for (const sub of globalSubdirs) {
+        const subPath = path.join(globalConfigDir, sub);
+        if (fs.existsSync(subPath)) {
+          // maxDepth = 1 equivale a 2 livelli complessivi rispetto a config/ (es. skills/<name>/SKILL.md)
+          await this.collectFilesRecursive(subPath, rawFiles, 1, seenFiles);
+        }
+      }
+    }
+
+    // 3. Eventuali cartelle globali legacy sotto AppData (~/.gemini/antigravity/{rules,skills,global_workflows})
+    const appData = this.getAppDataPath();
+    if (fs.existsSync(appData)) {
+      for (const sub of ['rules', 'skills', 'global_workflows']) {
+        const subPath = path.join(appData, sub);
+        if (fs.existsSync(subPath)) {
+          await this.collectFilesRecursive(subPath, rawFiles, 1, seenFiles);
+        }
+      }
+    }
+
+    const items: CustomizationFileInfo[] = [];
+    for (const filePath of rawFiles) {
+      try {
+        const stat = await fs.promises.stat(filePath);
+        const ownerRoot = this.resolveOwningFolderPath(
+          [globalConfigDir, appData, geminiHome],
+          filePath
+        );
+        const relativePath = ownerRoot
+          ? path.relative(ownerRoot, filePath)
+          : path.basename(filePath);
+
+        items.push({
+          name: path.basename(filePath),
+          relativePath,
+          filePath,
+          sourceFolderPath: ownerRoot || geminiHome,
+          updatedAt: stat.mtime,
+          isGlobal: true,
+          project: undefined,
+        });
+      } catch {
+        // Ignora file non più accessibili
+      }
+    }
+
+    items.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+    return items;
+  }
+
+  /**
+   * Restituisce tutti i file di customizzazione (sia globali in `~/.gemini/` sia locali di tutti i progetti),
+   * arricchiti con data di modifica (`mtime`), cartella sorgente e riferimento opzionale al `ProjectInfo`,
    * ordinati dal più recentemente modificato.
    */
   public async getAllCustomizationFiles(): Promise<CustomizationFileInfo[]> {
-    const projects = await this.getProjects();
-    const items: CustomizationFileInfo[] = [];
+    const [projects, globalItems] = await Promise.all([
+      this.getProjects(),
+      this.getGlobalCustomizationFiles(),
+    ]);
+    const items: CustomizationFileInfo[] = [...globalItems];
 
     for (const project of projects) {
       for (const filePath of project.customizationFiles) {
         try {
           const stat = await fs.promises.stat(filePath);
-          const relativePath = project.folderPath
-            ? path.relative(project.folderPath, filePath)
+          const sourceFolderPath = this.resolveOwningFolderPath(
+            project.folderPaths,
+            filePath
+          );
+          const relativePath = sourceFolderPath
+            ? path.relative(sourceFolderPath, filePath)
             : path.basename(filePath);
           items.push({
             name: path.basename(filePath),
             relativePath,
             filePath,
+            sourceFolderPath,
             updatedAt: stat.mtime,
+            isGlobal: false,
             project,
           });
         } catch {

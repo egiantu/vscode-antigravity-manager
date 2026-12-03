@@ -140,10 +140,16 @@ export class ProjectsTreeProvider
         item.contextValue = 'project';
         // Mostra il numero di conversazioni del progetto racchiuso tra parentesi: es. "(16)"
         item.description = `(${project.conversations.length})`;
+        const foldersTooltipLine =
+          project.folderPaths.length > 1
+            ? `- **Folders (${project.folderPaths.length}):**\n` +
+              project.folderPaths.map((p) => `  - \`${p}\``).join('\n') +
+              '\n'
+            : `- **Folder:** \`${project.folderPath || 'N/A'}\`\n`;
         item.tooltip = new vscode.MarkdownString(
           `**📁 ${project.name}**\n\n` +
             `- **Project ID:** \`${project.id}\`\n` +
-            `- **Folder:** \`${project.folderPath || 'N/A'}\`\n` +
+            foldersTooltipLine +
             `- **Conversations:** \`(${project.conversations.length})\`\n` +
             `- **.agents Customizations:** \`${project.customizationFiles.length}\``
         );
@@ -352,15 +358,26 @@ export class ProjectsTreeProvider
       }
 
       case 'customizationFile': {
-        const relativeLabel = path.relative(
-          element.project.folderPath,
+        const owningFolder = this.dataService.resolveOwningFolderPath(
+          element.project.folderPaths,
           element.filePath
         );
+        const relativeLabel = owningFolder
+          ? path.relative(owningFolder, element.filePath).replace(/\\/g, '/')
+          : path.basename(element.filePath);
         const item = new vscode.TreeItem(
           relativeLabel,
           vscode.TreeItemCollapsibleState.None
         );
         item.contextValue = 'customizationFile';
+        item.tooltip = new vscode.MarkdownString(
+          `**⚙️ ${relativeLabel}**\n\n` +
+            `- **Progetto:** \`${element.project.name}\`\n` +
+            (owningFolder
+              ? `- **Cartella sorgente:** \`${owningFolder}\`\n`
+              : '') +
+            `- **Percorso file:** \`${element.filePath}\``
+        );
         item.resourceUri = vscode.Uri.file(element.filePath);
         item.command = {
           command: 'vscode.open',

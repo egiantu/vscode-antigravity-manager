@@ -10,6 +10,12 @@ import {
 import { ANTIGRAVITY_CONV_URI_SCHEME } from './projectsTreeProvider';
 
 /**
+ * Identificativo sintetico per la cartella delle regole e skill globali (`~/.gemini/`)
+ * mostrata sotto `.agents Customizations`.
+ */
+const GLOBAL_CUSTOMIZATIONS_GROUP_ID = '__global_customizations__';
+
+/**
  * Identificativi delle cinque categorie radice mostrate nel pannello inverso `Artifacts & Resources`.
  */
 export type ResourceCategoryId =
@@ -235,7 +241,7 @@ export class ResourcesTreeProvider
               'settings-gear',
               new vscode.ThemeColor('charts.yellow')
             );
-            item.tooltip = `Tutti i file di customizzazione .agents/ presenti nei progetti (${element.count})`;
+            item.tooltip = `Tutti i file di customizzazione globali (~/.gemini) e di progetto (${element.count})`;
             break;
           case 'backups':
             item.iconPath = new vscode.ThemeIcon(
@@ -249,29 +255,53 @@ export class ResourcesTreeProvider
       }
 
       case 'categoryProjectGroup': {
+        const isGlobalGroup =
+          element.projectId === GLOBAL_CUSTOMIZATIONS_GROUP_ID;
         const isStandalone =
-          !element.project || element.projectId === 'outside-of-project';
+          !isGlobalGroup &&
+          (!element.project || element.projectId === 'outside-of-project');
         const item = new vscode.TreeItem(
           element.projectName,
           vscode.TreeItemCollapsibleState.Collapsed
         );
         item.id = `catProj:${element.category}:${element.projectId}`;
-        item.contextValue =
-          element.project && element.project.folderPath
+        item.contextValue = isGlobalGroup
+          ? 'globalCustomizationsGroup'
+          : element.project && element.project.folderPath
             ? 'project'
             : 'standaloneResourceProject';
         item.description = `(${element.count})`;
-        item.iconPath = new vscode.ThemeIcon(
-          isStandalone ? 'comment-multiple' : 'folder-opened',
-          new vscode.ThemeColor(isStandalone ? 'charts.green' : 'charts.blue')
-        );
-        item.tooltip = new vscode.MarkdownString(
-          `**📁 ${element.projectName}**\n\n` +
-            `- **Elementi in questa categoria:** \`${element.count}\`\n` +
-            (element.project?.folderPath
-              ? `- **Percorso Progetto:** \`${element.project.folderPath}\``
-              : `- **Associazione:** Conversazioni fuori progetto (\`outside-of-project\`)`)
-        );
+
+        if (isGlobalGroup) {
+          // Cartella regole e skill globali con colore viola (distinto dal blu usato per le cartelle progetto)
+          item.iconPath = new vscode.ThemeIcon(
+            'folder-opened',
+            new vscode.ThemeColor('charts.purple')
+          );
+          item.tooltip = new vscode.MarkdownString(
+            `**🌐 ${element.projectName}**\n\n` +
+              `- **Regole e Skill globali:** \`${element.count}\`\n` +
+              `- **Percorso radice:** \`${this.dataService.getGeminiHomeDir()}\``
+          );
+        } else {
+          item.iconPath = new vscode.ThemeIcon(
+            isStandalone ? 'comment-multiple' : 'folder-opened',
+            new vscode.ThemeColor(isStandalone ? 'charts.green' : 'charts.blue')
+          );
+          const folderDetails =
+            element.project?.folderPaths &&
+            element.project.folderPaths.length > 1
+              ? `- **Cartelle Progetto (${element.project.folderPaths.length}):**\n` +
+                element.project.folderPaths.map((p) => `  - \`${p}\``).join('\n')
+              : element.project?.folderPath
+                ? `- **Percorso Progetto:** \`${element.project.folderPath}\``
+                : `- **Associazione:** Conversazioni fuori progetto (\`outside-of-project\`)`;
+          item.tooltip = new vscode.MarkdownString(
+            `**📁 ${element.projectName}**\n\n` +
+              `- **Elementi in questa categoria:** \`${element.count}\`\n` +
+              folderDetails
+          );
+        }
         return item;
       }
 
@@ -452,24 +482,29 @@ export class ResourcesTreeProvider
         const { info } = element;
         const ageText = this.dataService.formatRelativeAge(info.updatedAt);
         const displayLabel = info.relativePath
-          .replace(/^\.agents[\\/]/i, '')
+          .replace(/^(?:\.agents|\.agent|_agents|_agent)[\\/]/i, '')
           .replace(/\\/g, '/');
 
         const item = new vscode.TreeItem(
           displayLabel,
           vscode.TreeItemCollapsibleState.None
         );
-        item.contextValue = info.project.folderPath
+        item.contextValue = info.project?.folderPath
           ? 'inverseCustomizationWithProject'
           : 'inverseCustomizationStandalone';
+        const scopeLabel = info.isGlobal
+          ? '🌐 Global'
+          : `📁 ${info.project?.name || 'Project'}`;
         item.description = element.hideProjectInDescription
           ? `🕒 ${ageText}`
-          : `📁 ${info.project.name} · 🕒 ${ageText}`;
+          : `${scopeLabel} · 🕒 ${ageText}`;
 
         item.tooltip = new vscode.MarkdownString(
-          `**⚙️ Customizzazione .agents: ${displayLabel}**\n\n` +
-            `- **Progetto:** \`${info.project.name}\`\n` +
-            `- **Cartella Progetto:** \`${info.project.folderPath}\`\n` +
+          `**⚙️ Customizzazione: ${displayLabel}**\n\n` +
+            (info.isGlobal
+              ? `- **Ambito:** \`Global (~/.gemini)\`\n`
+              : `- **Progetto:** \`${info.project?.name || 'N/A'}\`\n`) +
+            `- **Cartella sorgente:** \`${info.sourceFolderPath}\`\n` +
             `- **Ultima modifica:** \`${ageText}\` (${info.updatedAt.toLocaleString()})\n` +
             `- **Percorso file:** \`${info.filePath}\``
         );
@@ -799,16 +834,36 @@ export class ResourcesTreeProvider
                 timestamp: s.conversation.updatedAt.getTime(),
               }))
             );
-          case 'customizations':
-            return this.buildProjectGroupsForCategory(
-              'customizations',
-              data.customizations.map((c) => ({
-                projectId: c.project.id,
-                projectName: c.project.name,
-                project: c.project,
-                timestamp: c.updatedAt.getTime(),
-              }))
+          case 'customizations': {
+            const globalItems = data.customizations.filter((c) => c.isGlobal);
+            const projectItems = data.customizations.filter((c) => !c.isGlobal);
+            const nodes: ResourceTreeNode[] = [];
+            if (globalItems.length > 0) {
+              nodes.push({
+                kind: 'categoryProjectGroup',
+                category: 'customizations',
+                projectId: GLOBAL_CUSTOMIZATIONS_GROUP_ID,
+                projectName: 'Global (~/.gemini)',
+                project: undefined,
+                count: globalItems.length,
+                latestTimestamp: Math.max(
+                  ...globalItems.map((g) => g.updatedAt.getTime())
+                ),
+              });
+            }
+            nodes.push(
+              ...this.buildProjectGroupsForCategory(
+                'customizations',
+                projectItems.map((c) => ({
+                  projectId: c.project?.id,
+                  projectName: c.project?.name,
+                  project: c.project,
+                  timestamp: c.updatedAt.getTime(),
+                }))
+              )
             );
+            return nodes;
+          }
           case 'backups':
             return this.buildProjectGroupsForCategory(
               'backups',
@@ -843,12 +898,32 @@ export class ResourcesTreeProvider
             project: s.project,
             hideProjectInDescription: false,
           }));
-        case 'customizations':
-          return data.customizations.map((info) => ({
-            kind: 'customizationFile',
-            info,
-            hideProjectInDescription: false,
-          }));
+        case 'customizations': {
+          const globalItems = data.customizations.filter((c) => c.isGlobal);
+          const projectItems = data.customizations.filter((c) => !c.isGlobal);
+          const nodes: ResourceTreeNode[] = [];
+          if (globalItems.length > 0) {
+            nodes.push({
+              kind: 'categoryProjectGroup',
+              category: 'customizations',
+              projectId: GLOBAL_CUSTOMIZATIONS_GROUP_ID,
+              projectName: 'Global (~/.gemini)',
+              project: undefined,
+              count: globalItems.length,
+              latestTimestamp: Math.max(
+                ...globalItems.map((g) => g.updatedAt.getTime())
+              ),
+            });
+          }
+          nodes.push(
+            ...projectItems.map((info) => ({
+              kind: 'customizationFile' as const,
+              info,
+              hideProjectInDescription: false,
+            }))
+          );
+          return nodes;
+        }
         case 'backups':
           return data.backups.map((b) => ({
             kind: 'backup',
@@ -896,8 +971,17 @@ export class ResourcesTreeProvider
               hideProjectInDescription: true,
             }));
         case 'customizations':
+          if (element.projectId === GLOBAL_CUSTOMIZATIONS_GROUP_ID) {
+            return data.customizations
+              .filter((c) => c.isGlobal)
+              .map((info) => ({
+                kind: 'customizationFile',
+                info,
+                hideProjectInDescription: true,
+              }));
+          }
           return data.customizations
-            .filter((c) => matchesPid(c.project.id))
+            .filter((c) => !c.isGlobal && matchesPid(c.project?.id))
             .map((info) => ({
               kind: 'customizationFile',
               info,
