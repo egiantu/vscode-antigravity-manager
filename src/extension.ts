@@ -6,21 +6,32 @@ import {
   ProjectsTreeProvider,
   ProjectTreeNode,
 } from './providers/projectsTreeProvider';
+import {
+  ResourcesTreeProvider,
+  ResourceTreeNode,
+} from './providers/resourcesTreeProvider';
 import { AntigravityDataService } from './services/antigravityDataService';
-import { ConversationSummary } from './types';
+import { ConversationSummary, ProjectInfo } from './types';
 import { ConversationWebviewPanel } from './webview/conversationWebviewPanel';
+
+type AnyTreeNode = ProjectTreeNode | ResourceTreeNode;
+
+const GROUP_BY_PROJECT_STATE_KEY = 'antigravityManager.resourcesGroupByProject';
 
 /**
  * Funzione helper per estrarre l'oggetto `ConversationSummary` a partire da un nodo
- * della TreeView (`ProjectTreeNode`) oppure direttamente da un `ConversationSummary`.
+ * di una delle TreeView (`ProjectTreeNode` o `ResourceTreeNode`) oppure direttamente da un `ConversationSummary`.
  */
 function extractConversationFromNode(
-  node?: ProjectTreeNode | ConversationSummary
+  node?: AnyTreeNode | ConversationSummary
 ): ConversationSummary | undefined {
   if (!node) {
     return undefined;
   }
   if ('kind' in node) {
+    if (node.kind === 'brainFile') {
+      return node.entry.conversation;
+    }
     if ('conversation' in node) {
       return node.conversation;
     }
@@ -28,6 +39,32 @@ function extractConversationFromNode(
   }
   if ('id' in node) {
     return node;
+  }
+  return undefined;
+}
+
+/**
+ * Funzione helper per estrarre il `ProjectInfo` associato a un nodo di una delle due TreeView
+ * (Progetto diretto, gruppo Progetto nella vista inversa, Artifact, Scratch, Subagent, Customizzazione o Backup).
+ */
+function extractProjectFromNode(node?: AnyTreeNode): ProjectInfo | undefined {
+  if (!node || !('kind' in node)) {
+    return undefined;
+  }
+  if (node.kind === 'project') {
+    return node.project;
+  }
+  if (node.kind === 'categoryProjectGroup') {
+    return node.project;
+  }
+  if (node.kind === 'brainFile') {
+    return node.entry.project;
+  }
+  if (node.kind === 'customizationFile') {
+    return 'info' in node ? node.info.project : node.project;
+  }
+  if ('project' in node && node.project) {
+    return node.project;
   }
   return undefined;
 }
@@ -50,22 +87,42 @@ function extractConversationFromNode(
  */
 export function activate(context: vscode.ExtensionContext): void {
   const dataService = new AntigravityDataService();
+  const initialGroupByProject = context.globalState.get<boolean>(
+    GROUP_BY_PROJECT_STATE_KEY,
+    false
+  );
+  void vscode.commands.executeCommand(
+    'setContext',
+    GROUP_BY_PROJECT_STATE_KEY,
+    initialGroupByProject
+  );
+
   const projectsProvider = new ProjectsTreeProvider(dataService);
+  const resourcesProvider = new ResourcesTreeProvider(
+    dataService,
+    initialGroupByProject
+  );
   const decorationProvider = new AntigravityDecorationProvider();
 
   /**
-   * Aggiorna sia i dati della TreeView sia le decorazioni (badge gialli).
+   * Invalida la cache su disco e aggiorna entrambe le TreeView e le decorazioni (badge gialli).
    */
   const refreshAll = () => {
+    dataService.invalidateCache();
     projectsProvider.refresh();
+    resourcesProvider.refresh();
     decorationProvider.refresh();
   };
 
-  // Registrazione della TreeView principale e del FileDecorationProvider
+  // Registrazione delle due TreeView ("Projects & Conversations" e "Artifacts & Resources") e del FileDecorationProvider
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider(
       'antigravityProjects',
       projectsProvider
+    ),
+    vscode.window.registerTreeDataProvider(
+      'antigravityResources',
+      resourcesProvider
     ),
     vscode.window.registerFileDecorationProvider(decorationProvider)
   );
@@ -79,7 +136,17 @@ export function activate(context: vscode.ExtensionContext): void {
     })
   );
 
-  // Comandi di Refresh (Progetti e Conversazioni)
+  // Comandi di Refresh e switch raggruppamento nel pannello inverso "Artifacts & Resources"
+  const setResourcesGroupMode = async (grouped: boolean) => {
+    await context.globalState.update(GROUP_BY_PROJECT_STATE_KEY, grouped);
+    await vscode.commands.executeCommand(
+      'setContext',
+      GROUP_BY_PROJECT_STATE_KEY,
+      grouped
+    );
+    resourcesProvider.setGroupByProject(grouped);
+  };
+
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.refreshConversations',
@@ -88,6 +155,70 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand(
       'antigravityManager.refreshProjects',
       refreshAll
+    ),
+    vscode.commands.registerCommand(
+      'antigravityManager.refreshResources',
+      refreshAll
+    ),
+    vscode.commands.registerCommand(
+      'antigravityManager.groupResourcesByProject',
+      () => setResourcesGroupMode(true)
+    ),
+    vscode.commands.registerCommand(
+      'antigravityManager.flattenResourcesByDate',
+      () => setResourcesGroupMode(false)
+    )
+  );
+
+  // Comandi per la gestione degli snapshot di Backup nel pannello inverso
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.revealBackupFolder',
+      async (node?: AnyTreeNode) => {
+        if (node && 'kind' in node && node.kind === 'backup') {
+          await vscode.commands.executeCommand(
+            'revealFileInOS',
+            vscode.Uri.file(node.backup.folderPath)
+          );
+        }
+      }
+    ),
+    vscode.commands.registerCommand(
+      'antigravityManager.deleteBackup',
+      async (node?: AnyTreeNode) => {
+        if (!node || !('kind' in node) || node.kind !== 'backup') {
+          return;
+        }
+        const b = node.backup;
+        const confirmBtn = 'Elimina Backup';
+        const choice = await vscode.window.showWarningMessage(
+          `Vuoi eliminare definitivamente il backup "${b.title}"?`,
+          {
+            modal: true,
+            detail:
+              `Cartella: ${b.folderName}\n` +
+              `Operazione: ${b.operation}\n` +
+              `Progetto: ${b.projectName || 'Outside of Project'}\n` +
+              `Percorso: ${b.folderPath}`,
+          },
+          confirmBtn
+        );
+        if (choice !== confirmBtn) {
+          return;
+        }
+        try {
+          await dataService.deleteBackup(b.folderPath);
+          refreshAll();
+          vscode.window.showInformationMessage(
+            `Backup "${b.folderName}" eliminato.`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          vscode.window.showErrorMessage(
+            `Impossibile eliminare il backup: ${msg}`
+          );
+        }
+      }
     )
   );
 
@@ -95,7 +226,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openConversationWebview',
-      async (node?: ProjectTreeNode | ConversationSummary) => {
+      async (node?: AnyTreeNode | ConversationSummary) => {
         let conversation = extractConversationFromNode(node);
 
         if (!conversation) {
@@ -122,7 +253,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.renameConversation',
-      async (node?: ProjectTreeNode) => {
+      async (node?: AnyTreeNode) => {
         const conv = extractConversationFromNode(node);
         if (!conv) {
           return;
@@ -157,7 +288,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.deleteConversation',
-      async (node?: ProjectTreeNode) => {
+      async (node?: AnyTreeNode) => {
         let conv = extractConversationFromNode(node);
         if (!conv) {
           const all = await dataService.getConversations();
@@ -236,7 +367,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.moveConversation',
-      async (node?: ProjectTreeNode) => {
+      async (node?: AnyTreeNode) => {
         let srcConv = extractConversationFromNode(node);
         if (!srcConv) {
           const all = await dataService.getConversations();
@@ -501,7 +632,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openTranscriptFile',
-      async (node?: ProjectTreeNode) => {
+      async (node?: AnyTreeNode) => {
         const conv = extractConversationFromNode(node);
         const transcriptPath = conv?.transcriptPath;
         if (transcriptPath && fs.existsSync(transcriptPath)) {
@@ -522,7 +653,7 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openAnnotationFile',
-      async (node?: ProjectTreeNode) => {
+      async (node?: AnyTreeNode) => {
         const conv = extractConversationFromNode(node);
         const annotPath = conv?.annotationPath;
         if (annotPath && fs.existsSync(annotPath)) {
@@ -631,11 +762,12 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openProjectFolder',
-      async (node?: ProjectTreeNode) => {
-        if (node && node.kind === 'project' && node.project.folderPath) {
+      async (node?: AnyTreeNode) => {
+        const project = extractProjectFromNode(node);
+        if (project?.folderPath) {
           await vscode.commands.executeCommand(
             'vscode.openFolder',
-            vscode.Uri.file(node.project.folderPath),
+            vscode.Uri.file(project.folderPath),
             { forceNewWindow: false }
           );
         }
@@ -647,11 +779,12 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.openProjectNewWindow',
-      async (node?: ProjectTreeNode) => {
-        if (node && node.kind === 'project' && node.project.folderPath) {
+      async (node?: AnyTreeNode) => {
+        const project = extractProjectFromNode(node);
+        if (project?.folderPath) {
           await vscode.commands.executeCommand(
             'vscode.openFolder',
-            vscode.Uri.file(node.project.folderPath),
+            vscode.Uri.file(project.folderPath),
             { forceNewWindow: true }
           );
         }

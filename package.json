@@ -13,6 +13,7 @@
   ],
   "activationEvents": [
     "onView:antigravityProjects",
+    "onView:antigravityResources",
     "onCommand:antigravityManager.searchConversations"
   ],
   "main": "./out/extension.js",
@@ -31,6 +32,10 @@
         {
           "id": "antigravityProjects",
           "name": "Projects & Conversations"
+        },
+        {
+          "id": "antigravityResources",
+          "name": "Artifacts & Resources"
         }
       ]
     },
@@ -46,6 +51,36 @@
         "title": "Refresh",
         "category": "Antigravity",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "antigravityManager.refreshResources",
+        "title": "Refresh",
+        "category": "Antigravity",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "antigravityManager.groupResourcesByProject",
+        "title": "Group by Project",
+        "category": "Antigravity",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "antigravityManager.flattenResourcesByDate",
+        "title": "Sort All by Date (Flat View)",
+        "category": "Antigravity",
+        "icon": "$(list-flat)"
+      },
+      {
+        "command": "antigravityManager.revealBackupFolder",
+        "title": "Reveal Backup Folder in Explorer",
+        "category": "Antigravity",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "antigravityManager.deleteBackup",
+        "title": "Delete Backup Snapshot...",
+        "category": "Antigravity",
+        "icon": "$(trash)"
       },
       {
         "command": "antigravityManager.openConversationWebview",
@@ -135,58 +170,108 @@
           "command": "antigravityManager.cleanupLegacyBackups",
           "when": "view == antigravityProjects",
           "group": "1_maintenance@1"
+        },
+        {
+          "command": "antigravityManager.groupResourcesByProject",
+          "when": "view == antigravityResources && !antigravityManager.resourcesGroupByProject",
+          "group": "navigation@1"
+        },
+        {
+          "command": "antigravityManager.flattenResourcesByDate",
+          "when": "view == antigravityResources && antigravityManager.resourcesGroupByProject",
+          "group": "navigation@1"
+        },
+        {
+          "command": "antigravityManager.searchConversations",
+          "when": "view == antigravityResources",
+          "group": "navigation@2"
+        },
+        {
+          "command": "antigravityManager.refreshResources",
+          "when": "view == antigravityResources",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
         {
           "command": "antigravityManager.openConversationWebview",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/ || viewItem =~ /^inverseBrainFile/",
           "group": "inline@1"
         },
         {
           "command": "antigravityManager.renameConversation",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "inline@2"
         },
         {
           "command": "antigravityManager.moveConversation",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "inline@3"
         },
         {
           "command": "antigravityManager.deleteConversation",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "inline@4"
         },
         {
+          "command": "antigravityManager.openConversationWebview",
+          "when": "viewItem =~ /^inverseBrainFile/",
+          "group": "navigation@1"
+        },
+        {
           "command": "antigravityManager.openTranscriptFile",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "1_inspect@1"
         },
         {
           "command": "antigravityManager.openAnnotationFile",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "1_inspect@2"
         },
         {
           "command": "antigravityManager.moveConversation",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "2_manage@1"
         },
         {
           "command": "antigravityManager.deleteConversation",
-          "when": "viewItem == conversation",
+          "when": "viewItem =~ /^conversation/",
           "group": "2_manage@2"
         },
         {
           "command": "antigravityManager.openProjectNewWindow",
-          "when": "viewItem == project",
-          "group": "inline@1"
+          "when": "viewItem == project || viewItem == inverseBrainFileWithProject || viewItem == inverseCustomizationWithProject",
+          "group": "inline@2"
         },
         {
           "command": "antigravityManager.openProjectFolder",
-          "when": "viewItem == project",
-          "group": "navigation@1"
+          "when": "viewItem == project || viewItem =~ /WithProject$/",
+          "group": "3_project@1"
+        },
+        {
+          "command": "antigravityManager.openProjectNewWindow",
+          "when": "viewItem == project || viewItem =~ /WithProject$/",
+          "group": "3_project@2"
+        },
+        {
+          "command": "antigravityManager.revealBackupFolder",
+          "when": "viewItem =~ /^inverseBackup/",
+          "group": "inline@1"
+        },
+        {
+          "command": "antigravityManager.deleteBackup",
+          "when": "viewItem =~ /^inverseBackup/",
+          "group": "inline@2"
+        },
+        {
+          "command": "antigravityManager.revealBackupFolder",
+          "when": "viewItem =~ /^inverseBackup/",
+          "group": "1_inspect@1"
+        },
+        {
+          "command": "antigravityManager.deleteBackup",
+          "when": "viewItem =~ /^inverseBackup/",
+          "group": "2_manage@1"
         }
       ]
     },

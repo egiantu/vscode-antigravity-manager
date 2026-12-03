@@ -124,6 +124,8 @@ export interface ConversationSummary {
   isSubagent: boolean;
   /** UUID della conversazione padre, se questa conversazione è un subagente. */
   parentId?: string;
+  /** Titolo leggibile della conversazione padre, se questa conversazione è un subagente risolto. */
+  parentTitle?: string;
   /** Elenco dei subagenti figli invocati all'interno di questa conversazione. */
   subagents: ConversationSummary[];
   /** Percorso assoluto della cartella `brain/<cid>`. */
@@ -177,4 +179,52 @@ export interface ProjectInfo {
   conversations: ConversationSummary[];
   /** Data dell'ultimo aggiornamento del progetto o della sua conversazione più recente. */
   updatedAt: Date;
+}
+
+/**
+ * Descrive un singolo file di customizzazione (`.agents/`) arricchito con data di modifica
+ * e riferimento al progetto proprietario, utilizzato nella vista inversa delle risorse.
+ */
+export interface CustomizationFileInfo {
+  /** Nome base del file (es. `SKILL.md`, `coding-rules.md`). */
+  name: string;
+  /** Percorso relativo rispetto alla radice del progetto (es. `.agents/rules/coding.md`). */
+  relativePath: string;
+  /** Percorso assoluto del file sul disco. */
+  filePath: string;
+  /** Data di ultima modifica del file (`mtime`). */
+  updatedAt: Date;
+  /** Progetto a cui appartiene questo file di customizzazione. */
+  project: ProjectInfo;
+}
+
+/**
+ * Descrive uno snapshot di backup salvato in `~/.gemini/antigravity/backups/<folder>/`
+ * prima di operazioni di eliminazione, spostamento o trapianto.
+ */
+export interface BackupInfo {
+  /** Nome della cartella di backup (es. `20261203_142000_delete_16780d68`). */
+  folderName: string;
+  /** Percorso assoluto della cartella di backup sul disco. */
+  folderPath: string;
+  /** UUID della conversazione salvata nel backup (se presente). */
+  conversationId?: string;
+  /** Titolo della conversazione salvata nel backup. */
+  title: string;
+  /** Operazione che ha generato il backup (`delete`, `move`, `transplant_...`). */
+  operation: string;
+  /** Data e ora di creazione del backup. */
+  createdAt: Date;
+  /** ID del progetto associato alla conversazione (se noto o risolto). */
+  projectId?: string;
+  /** Nome leggibile del progetto associato (se noto o risolto). */
+  projectName?: string;
+  /** Tipologie di elementi inclusi nello snapshot (`db`, `annotation`, `brain`). */
+  backedUpItems: string[];
+  /** File ispezionabili presenti dentro la cartella di backup (`manifest.json`, `.pbtxt`, file in `brain/`). */
+  inspectableFiles: Array<{
+    label: string;
+    filePath: string;
+    updatedAt: Date;
+  }>;
 }

@@ -35,7 +35,9 @@ import { promisify } from 'util';
 import * as vscode from 'vscode';
 import {
   ArtifactInfo,
+  BackupInfo,
   ConversationSummary,
+  CustomizationFileInfo,
   ProjectInfo,
   TokenUsageSummary,
   TranscriptStep,
@@ -103,6 +105,26 @@ export interface ProtoSummaryEntry {
  * Annotations (`.pbtxt`), Transcripts (`.jsonl`), Artifacts, Backups e Transplant di Antigravity.
  */
 export class AntigravityDataService {
+  /** Durata in millisecondi della cache in memoria per evitare scansioni concorrenti duplicate tra i pannelli. */
+  private static readonly CACHE_TTL_MS = 5000;
+
+  private cachedAllConversationsPromise: Promise<
+    Map<string, ConversationSummary>
+  > | null = null;
+  private cachedAllConversationsAt = 0;
+
+  private cachedProjectsPromise: Promise<ProjectInfo[]> | null = null;
+  private cachedProjectsAt = 0;
+
+  /**
+   * Invalida la cache interna forzando la rilettura da disco alla successiva richiesta delle TreeView.
+   */
+  public invalidateCache(): void {
+    this.cachedAllConversationsPromise = null;
+    this.cachedAllConversationsAt = 0;
+    this.cachedProjectsPromise = null;
+    this.cachedProjectsAt = 0;
+  }
   /**
    * Restituisce il percorso della directory AppData di Antigravity:
    * legge prima l'eventuale impostazione utente `antigravityManager.appDataPath`;
@@ -591,6 +613,7 @@ export class AntigravityDataService {
           'utf-8'
         );
       }
+      this.invalidateCache();
       return true;
     } catch {
       return false;
@@ -661,7 +684,25 @@ export class AntigravityDataService {
       backedUpItems.push('brain');
     }
 
-    // 4. Salva un manifest descrittivo del backup
+    // 4. Risolve l'eventuale progetto associato per salvarlo permanentemente nel manifest del backup
+    let projectId: string | undefined;
+    let projectName: string | undefined;
+    try {
+      const projectsMap = await this.readConfiguredProjectsMap();
+      const overrides = await this.readProjectOverrides();
+      const protoMap = await this.parseAgyhubSummariesProto(
+        new Set<string>(projectsMap.keys())
+      );
+      const cidLower = cid.toLowerCase();
+      projectId = overrides[cidLower] || protoMap.get(cidLower)?.projectId;
+      if (projectId && projectId !== 'outside-of-project') {
+        projectName = projectsMap.get(projectId)?.name;
+      }
+    } catch {
+      // Ignora eventuali errori di risoluzione metadati progetto durante il backup
+    }
+
+    // 5. Salva un manifest descrittivo del backup
     const { title } = await this.readAnnotationInfo(annotPath);
     const manifest = {
       schema_version: 1,
@@ -669,6 +710,8 @@ export class AntigravityDataService {
       operation: operationLabel,
       conversation_id: cid,
       title: title || '(Untitled Conversation)',
+      project_id: projectId || 'outside-of-project',
+      project_name: projectName,
       backed_up_items: backedUpItems,
     };
     await fs.promises.writeFile(
@@ -677,6 +720,7 @@ export class AntigravityDataService {
       'utf-8'
     );
 
+    this.invalidateCache();
     return backupFolder;
   }
 
@@ -735,6 +779,7 @@ export class AntigravityDataService {
       removedItems.push(`${subagentIds.length} Subagents`);
     }
 
+    this.invalidateCache();
     return { removedItems, backupPath };
   }
 
@@ -1047,6 +1092,7 @@ print(json.dumps(updated_stores))
     const updatedProtoInPlace = updatedStores.includes(
       'agyhub_summaries_proto.pb'
     );
+    this.invalidateCache();
     return { backupPath, updatedProtoInPlace, updatedStores };
   }
 
@@ -1167,6 +1213,7 @@ print(json.dumps(copied))
     const { title: srcTitle } = await this.readAnnotationInfo(srcAnnot);
     const finalTitle = newTitle?.trim() || srcTitle || 'Transplanted Conversation';
     await this.updateConversationTitle(dstCid, finalTitle);
+    this.invalidateCache();
 
     return {
       backupPath,
@@ -1236,6 +1283,7 @@ print(json.dumps(copied))
         }
       }
     }
+    this.invalidateCache();
     return removedCount;
   }
 
@@ -1265,8 +1313,59 @@ print(json.dumps(copied))
    * - Associa ogni conversazione al proprio Project (`projectId` e `projectName`), tenendo conto
    *   anche di eventuali spostamenti salvati in `antigravity_manager_overrides.json`.
    * - Identifica e annida i subagenti sotto la rispettiva conversazione padre.
+   *
+   * @param includeAllSubagents Se `true`, restituisce anche tutte le conversazioni dei subagenti
+   *                            indipendentemente dall'impostazione `hideSubagentsInRoot` (utile per la vista inversa).
    */
-  public async getConversations(): Promise<ConversationSummary[]> {
+  public async getConversations(
+    includeAllSubagents = false
+  ): Promise<ConversationSummary[]> {
+    const allMap = await this.getAllConversationsMap();
+    const config = vscode.workspace.getConfiguration('antigravityManager');
+    const hideSubagents = config.get<boolean>('hideSubagentsInRoot', true);
+
+    const result = Array.from(allMap.values()).filter((conv) => {
+      if (!includeAllSubagents && hideSubagents && conv.isSubagent) {
+        return false;
+      }
+      return true;
+    });
+
+    result.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+    return result;
+  }
+
+  /**
+   * Restituisce la mappa completa `cid -> ConversationSummary` (con deduplicazione delle richieste concorrenti
+   * e cache breve in memoria).
+   */
+  private async getAllConversationsMap(): Promise<
+    Map<string, ConversationSummary>
+  > {
+    const now = Date.now();
+    if (
+      this.cachedAllConversationsPromise &&
+      now - this.cachedAllConversationsAt < AntigravityDataService.CACHE_TTL_MS
+    ) {
+      return this.cachedAllConversationsPromise;
+    }
+
+    this.cachedAllConversationsAt = now;
+    this.cachedAllConversationsPromise = this.scanAllConversationsMap().catch(
+      (err) => {
+        this.cachedAllConversationsPromise = null;
+        throw err;
+      }
+    );
+    return this.cachedAllConversationsPromise;
+  }
+
+  /**
+   * Scansiona effettivamente il disco per costruire la mappa completa di tutte le conversazioni e subagenti.
+   */
+  private async scanAllConversationsMap(): Promise<
+    Map<string, ConversationSummary>
+  > {
     const brainPath = this.getBrainPath();
     const convDbDir = this.getConversationsDbDir();
     const annotDir = this.getAnnotationsDir();
@@ -1570,6 +1669,29 @@ print(json.dumps(copied))
       if (conv.isSubagent && conv.parentId && allMap.has(conv.parentId)) {
         const parent = allMap.get(conv.parentId)!;
         parent.subagents.push(conv);
+        conv.parentTitle = parent.title;
+      }
+    }
+
+    // Propaga projectId e projectName dalla conversazione padre ai subagenti (anche annidati su più livelli)
+    let changedInheritance = true;
+    let guardPasses = 0;
+    while (changedInheritance && guardPasses < 5) {
+      changedInheritance = false;
+      guardPasses++;
+      for (const conv of allMap.values()) {
+        if (conv.isSubagent && conv.parentId && allMap.has(conv.parentId)) {
+          const parent = allMap.get(conv.parentId)!;
+          if (
+            (!conv.projectId || conv.projectId === 'outside-of-project') &&
+            parent.projectId &&
+            parent.projectId !== 'outside-of-project'
+          ) {
+            conv.projectId = parent.projectId;
+            conv.projectName = parent.projectName;
+            changedInheritance = true;
+          }
+        }
       }
     }
 
@@ -1586,19 +1708,7 @@ print(json.dumps(copied))
       );
     }
 
-    const config = vscode.workspace.getConfiguration('antigravityManager');
-    const hideSubagents = config.get<boolean>('hideSubagentsInRoot', true);
-
-    // Filtra i subagenti dal livello radice se l'opzione `hideSubagentsInRoot` è attiva
-    const result = Array.from(allMap.values()).filter((conv) => {
-      if (hideSubagents && conv.isSubagent) {
-        return false;
-      }
-      return true;
-    });
-
-    result.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
-    return result;
+    return allMap;
   }
 
   /**
@@ -1716,6 +1826,26 @@ print(json.dumps(copied))
    * le proprie conversazioni e le eventuali customizzazioni `.agents/`.
    */
   public async getProjects(): Promise<ProjectInfo[]> {
+    const now = Date.now();
+    if (
+      this.cachedProjectsPromise &&
+      now - this.cachedProjectsAt < AntigravityDataService.CACHE_TTL_MS
+    ) {
+      return this.cachedProjectsPromise;
+    }
+
+    this.cachedProjectsAt = now;
+    this.cachedProjectsPromise = this.scanProjects().catch((err) => {
+      this.cachedProjectsPromise = null;
+      throw err;
+    });
+    return this.cachedProjectsPromise;
+  }
+
+  /**
+   * Costruisce l'elenco ordinato dei `ProjectInfo` leggendo da disco.
+   */
+  private async scanProjects(): Promise<ProjectInfo[]> {
     const projectsConfigMap = await this.readConfiguredProjectsMap();
     const allConversations = await this.getConversations();
 
@@ -1919,5 +2049,274 @@ print(json.dumps(copied))
     } catch {
       // Ignora errori di accesso
     }
+  }
+
+  /**
+   * Restituisce tutti i file di customizzazione `.agents/` di tutti i progetti,
+   * arricchiti con data di modifica (`mtime`) e riferimento al `ProjectInfo` proprietario,
+   * ordinati dal più recentemente modificato.
+   */
+  public async getAllCustomizationFiles(): Promise<CustomizationFileInfo[]> {
+    const projects = await this.getProjects();
+    const items: CustomizationFileInfo[] = [];
+
+    for (const project of projects) {
+      for (const filePath of project.customizationFiles) {
+        try {
+          const stat = await fs.promises.stat(filePath);
+          const relativePath = project.folderPath
+            ? path.relative(project.folderPath, filePath)
+            : path.basename(filePath);
+          items.push({
+            name: path.basename(filePath),
+            relativePath,
+            filePath,
+            updatedAt: stat.mtime,
+            project,
+          });
+        } catch {
+          // Ignora file non più accessibili
+        }
+      }
+    }
+
+    items.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+    return items;
+  }
+
+  /**
+   * Scansiona `~/.gemini/antigravity/backups/` e restituisce tutti gli snapshot di backup salvati,
+   * risolvendo il progetto associato (dal `manifest.json` oppure tramite conversazioni/store correnti)
+   * ed elencando i file ispezionabili al loro interno.
+   */
+  public async getBackups(): Promise<BackupInfo[]> {
+    const backupsDir = this.getBackupsDir();
+    if (!fs.existsSync(backupsDir)) {
+      return [];
+    }
+
+    const [allConvMap, projectsMap, overrides] = await Promise.all([
+      this.getAllConversationsMap(),
+      this.readConfiguredProjectsMap(),
+      this.readProjectOverrides(),
+    ]);
+    const protoMap = await this.parseAgyhubSummariesProto(
+      new Set<string>(projectsMap.keys())
+    );
+
+    const results: BackupInfo[] = [];
+
+    try {
+      const entries = await fs.promises.readdir(backupsDir, {
+        withFileTypes: true,
+      });
+
+      for (const entry of entries) {
+        if (!entry.isDirectory()) {
+          continue;
+        }
+        const folderPath = path.join(backupsDir, entry.name);
+        const manifestPath = path.join(folderPath, 'manifest.json');
+
+        let createdAt = new Date(0);
+        try {
+          const folderStat = await fs.promises.stat(folderPath);
+          createdAt = folderStat.mtime;
+        } catch {
+          // Ignora
+        }
+
+        let conversationId: string | undefined;
+        let title = entry.name;
+        let operation = 'backup';
+        let projectId: string | undefined;
+        let projectName: string | undefined;
+        let backedUpItems: string[] = [];
+
+        // Parsing fallback dal nome cartella <YYYYMMDD_HHMMSS>_<op>_<shortCid>
+        const folderMatch = entry.name.match(
+          /^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})_(.+)_([0-9a-fA-F]{8})$/
+        );
+        if (folderMatch) {
+          const [, y, mo, d, h, mi, s, opLabel] = folderMatch;
+          const parsedTs = new Date(
+            Number(y),
+            Number(mo) - 1,
+            Number(d),
+            Number(h),
+            Number(mi),
+            Number(s)
+          );
+          if (!isNaN(parsedTs.getTime())) {
+            createdAt = parsedTs;
+          }
+          operation = opLabel;
+        }
+
+        if (fs.existsSync(manifestPath)) {
+          try {
+            const rawManifest = await fs.promises.readFile(
+              manifestPath,
+              'utf-8'
+            );
+            const parsed = JSON.parse(rawManifest) as {
+              created_at?: string;
+              operation?: string;
+              conversation_id?: string;
+              title?: string;
+              project_id?: string;
+              project_name?: string;
+              backed_up_items?: string[];
+            };
+            if (parsed.created_at) {
+              const dt = new Date(parsed.created_at);
+              if (!isNaN(dt.getTime())) {
+                createdAt = dt;
+              }
+            }
+            if (parsed.operation) {
+              operation = parsed.operation;
+            }
+            if (parsed.conversation_id) {
+              conversationId = parsed.conversation_id.toLowerCase();
+            }
+            if (parsed.title) {
+              title = parsed.title;
+            }
+            if (parsed.project_id) {
+              projectId = parsed.project_id;
+            }
+            if (parsed.project_name) {
+              projectName = parsed.project_name;
+            }
+            if (Array.isArray(parsed.backed_up_items)) {
+              backedUpItems = parsed.backed_up_items;
+            }
+          } catch {
+            // Ignora manifest malformato
+          }
+        }
+
+        // Se il manifest non conteneva ancora il progetto (es. backup creati da versioni precedenti),
+        // tenta di risolverlo tramite conversationId nelle conversazioni attive o negli store Protobuf/override
+        if (conversationId && (!projectName && (!projectId || projectId === 'outside-of-project'))) {
+          const liveConv = allConvMap.get(conversationId);
+          if (liveConv?.projectId && liveConv.projectId !== 'outside-of-project') {
+            projectId = liveConv.projectId;
+            projectName = liveConv.projectName;
+          } else {
+            const resolvedPid =
+              overrides[conversationId] || protoMap.get(conversationId)?.projectId;
+            if (resolvedPid && resolvedPid !== 'outside-of-project') {
+              projectId = resolvedPid;
+              projectName = projectsMap.get(resolvedPid)?.name;
+            }
+          }
+        } else if (projectId && projectId !== 'outside-of-project' && !projectName) {
+          projectName = projectsMap.get(projectId)?.name;
+        }
+
+        if (!projectId) {
+          projectId = 'outside-of-project';
+        }
+
+        // Raccoglie i file testuali/artefatti ispezionabili dentro la cartella del backup
+        const inspectableFiles: Array<{
+          label: string;
+          filePath: string;
+          updatedAt: Date;
+        }> = [];
+        await this.collectBackupInspectableFiles(
+          folderPath,
+          folderPath,
+          inspectableFiles
+        );
+
+        results.push({
+          folderName: entry.name,
+          folderPath,
+          conversationId,
+          title,
+          operation,
+          createdAt,
+          projectId,
+          projectName,
+          backedUpItems,
+          inspectableFiles,
+        });
+      }
+    } catch {
+      // Ignora errori di accesso alla directory backups
+    }
+
+    results.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return results;
+  }
+
+  /**
+   * Raccoglie i file leggibili/utili all'interno di una cartella di backup (`manifest.json`, `.pbtxt`,
+   * artefatti e `scratch/` dentro `brain/`), escludendo file binari `.db`, `.bak` e `.system_generated`.
+   */
+  private async collectBackupInspectableFiles(
+    rootBackupDir: string,
+    currentDir: string,
+    out: Array<{ label: string; filePath: string; updatedAt: Date }>
+  ): Promise<void> {
+    if (!fs.existsSync(currentDir)) {
+      return;
+    }
+    try {
+      const entries = await fs.promises.readdir(currentDir, {
+        withFileTypes: true,
+      });
+      for (const entry of entries) {
+        if (entry.name.startsWith('.')) {
+          continue;
+        }
+        const fullPath = path.join(currentDir, entry.name);
+        if (entry.isDirectory()) {
+          await this.collectBackupInspectableFiles(rootBackupDir, fullPath, out);
+        } else if (entry.isFile()) {
+          if (
+            entry.name.endsWith('.db') ||
+            entry.name.endsWith('.bak') ||
+            entry.name.endsWith('.metadata.json') ||
+            entry.name.includes('.resolved')
+          ) {
+            continue;
+          }
+          const stat = await fs.promises.stat(fullPath);
+          const rel = path
+            .relative(rootBackupDir, fullPath)
+            .replace(/\\/g, '/');
+          out.push({
+            label: rel,
+            filePath: fullPath,
+            updatedAt: stat.mtime,
+          });
+        }
+      }
+    } catch {
+      // Ignora errori sul singolo file
+    }
+  }
+
+  /**
+   * Elimina una specifica cartella di backup presente in `~/.gemini/antigravity/backups/`.
+   */
+  public async deleteBackup(backupFolderPath: string): Promise<void> {
+    const backupsRoot = path.resolve(this.getBackupsDir());
+    const targetResolved = path.resolve(backupFolderPath);
+    if (
+      !targetResolved.toLowerCase().startsWith(backupsRoot.toLowerCase() + path.sep)
+    ) {
+      throw new Error(
+        'Percorso backup non valido o esterno alla cartella backups.'
+      );
+    }
+    if (fs.existsSync(targetResolved)) {
+      await fs.promises.rm(targetResolved, { recursive: true, force: true });
+    }
+    this.invalidateCache();
   }
 }
