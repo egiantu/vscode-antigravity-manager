@@ -1724,7 +1724,9 @@ print(json.dumps(copied))
       }
     }
 
-    // Propaga projectId e projectName dalla conversazione padre ai subagenti (anche annidati su più livelli)
+    // Propaga projectId e projectName dalla conversazione padre ai subagenti (anche annidati su più livelli),
+    // così anche dopo uno spostamento del padre i subagenti risultano coerenti col progetto del padre
+    // (a meno che il subagente stesso non abbia un override manuale esplicito).
     let changedInheritance = true;
     let guardPasses = 0;
     while (changedInheritance && guardPasses < 5) {
@@ -1732,14 +1734,25 @@ print(json.dumps(copied))
       guardPasses++;
       for (const conv of allMap.values()) {
         if (conv.isSubagent && conv.parentId && allMap.has(conv.parentId)) {
+          const hasExplicitOverride = Object.prototype.hasOwnProperty.call(
+            projectOverrides,
+            conv.id.toLowerCase()
+          );
+          if (hasExplicitOverride) {
+            continue;
+          }
           const parent = allMap.get(conv.parentId)!;
+          const nextProjectId = parent.projectId || 'outside-of-project';
+          const nextProjectName =
+            nextProjectId !== 'outside-of-project'
+              ? parent.projectName
+              : undefined;
           if (
-            (!conv.projectId || conv.projectId === 'outside-of-project') &&
-            parent.projectId &&
-            parent.projectId !== 'outside-of-project'
+            conv.projectId !== nextProjectId ||
+            conv.projectName !== nextProjectName
           ) {
-            conv.projectId = parent.projectId;
-            conv.projectName = parent.projectName;
+            conv.projectId = nextProjectId;
+            conv.projectName = nextProjectName;
             changedInheritance = true;
           }
         }

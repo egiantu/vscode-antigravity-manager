@@ -31,3 +31,5 @@ mockup/
 
 # Bruno API collection (locale)
 bruno/
+
+.codegraph
