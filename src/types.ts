@@ -165,6 +165,8 @@ export interface ProjectInfo {
   id: string;
   /** Nome del progetto (es. `backend-service`, `legacy-core`, `web-portal`). */
   name: string;
+  /** Percorso assoluto del file di configurazione `~/.gemini/config/projects/<uuid>.json` (se `source === 'antigravity-config'`). */
+  configFilePath?: string;
   /** Percorso locale sul filesystem della cartella principale del progetto (`folderPaths[0]`). */
   folderPath: string;
   /** Elenco di tutti i percorsi locali sul filesystem associati alle risorse del progetto (`folderUris`). */
@@ -179,6 +181,8 @@ export interface ProjectInfo {
   customizationFiles: string[];
   /** Conversazioni appartenenti a questo progetto, ordinate dalla più recente. */
   conversations: ConversationSummary[];
+  /** `true` se il progetto non ha alcuna conversazione né subagente associato (`0` conversazioni totali). */
+  isEmpty: boolean;
   /** Data dell'ultimo aggiornamento del progetto o della sua conversazione più recente. */
   updatedAt: Date;
 }

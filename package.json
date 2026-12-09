@@ -147,6 +147,12 @@
         "title": "Add Existing Project Folder",
         "category": "Antigravity",
         "icon": "$(add)"
+      },
+      {
+        "command": "antigravityManager.deleteProject",
+        "title": "Delete Empty Project...",
+        "category": "Antigravity",
+        "icon": "$(trash)"
       }
     ],
     "menus": {
@@ -240,18 +246,28 @@
         },
         {
           "command": "antigravityManager.openProjectNewWindow",
-          "when": "viewItem == project || viewItem == inverseBrainFileWithProject || viewItem == inverseCustomizationWithProject",
+          "when": "viewItem =~ /^project/ || viewItem == inverseBrainFileWithProject || viewItem == inverseCustomizationWithProject",
           "group": "inline@2"
         },
         {
+          "command": "antigravityManager.deleteProject",
+          "when": "viewItem == projectEmpty",
+          "group": "inline@3"
+        },
+        {
           "command": "antigravityManager.openProjectFolder",
-          "when": "viewItem == project || viewItem =~ /WithProject$/",
+          "when": "viewItem =~ /^project/ || viewItem =~ /WithProject$/",
           "group": "3_project@1"
         },
         {
           "command": "antigravityManager.openProjectNewWindow",
-          "when": "viewItem == project || viewItem =~ /WithProject$/",
+          "when": "viewItem =~ /^project/ || viewItem =~ /WithProject$/",
           "group": "3_project@2"
+        },
+        {
+          "command": "antigravityManager.deleteProject",
+          "when": "viewItem == projectEmpty",
+          "group": "3_project@3"
         },
         {
           "command": "antigravityManager.revealBackupFolder",

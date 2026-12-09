@@ -825,6 +825,133 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     )
   );
+
+  // Comando: Elimina un Progetto vuoto e ripulisce tutti i metadati associati (con opzione di Backup)
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'antigravityManager.deleteProject',
+      async (node?: AnyTreeNode) => {
+        dataService.invalidateCache();
+        const allProjects = await dataService.getProjects();
+
+        let project = extractProjectFromNode(node);
+        if (project) {
+          project =
+            allProjects.find((p) => p.id === project!.id) ?? project;
+        } else {
+          const emptyProjects = allProjects.filter((p) => p.isEmpty);
+          if (emptyProjects.length === 0) {
+            vscode.window.showInformationMessage(
+              'Nessun progetto vuoto disponibile per l\'eliminazione.'
+            );
+            return;
+          }
+
+          const picked = await vscode.window.showQuickPick(
+            emptyProjects.map((p) => ({
+              label: `$(folder) ${p.name}`,
+              description: `(0 conversazioni) • ${p.folderPath || p.id}`,
+              detail: p.configFilePath
+                ? `Config: ${p.configFilePath}`
+                : 'Origine: Impostazioni VS Code (additionalProjectPaths)',
+              project: p,
+            })),
+            {
+              placeHolder: 'Seleziona il progetto vuoto da eliminare',
+            }
+          );
+          project = picked?.project;
+        }
+
+        if (!project) {
+          return;
+        }
+
+        if (!project.isEmpty || project.conversations.length > 0) {
+          vscode.window.showWarningMessage(
+            `Il progetto "${project.name}" contiene ancora conversazioni o subagenti e non può essere eliminato. Sposta o elimina prima le conversazioni.`
+          );
+          return;
+        }
+
+        const internalDirs = dataService.getInternalProjectFoldersToRemove(
+          project,
+          allProjects
+        );
+        const internalSet = new Set(
+          internalDirs.map((d) => path.resolve(d).toLowerCase())
+        );
+        const untouchedExternalDirs = project.folderPaths.filter(
+          (fp) => fp && !internalSet.has(path.resolve(fp).toLowerCase())
+        );
+
+        const removeLines: string[] = [];
+        if (project.source === 'custom') {
+          removeLines.push(
+            `- Voce in impostazioni VS Code: antigravityManager.additionalProjectPaths`
+          );
+        } else {
+          removeLines.push(
+            `- File configurazione: ${project.configFilePath || `~/.gemini/config/projects/${project.id}.json`}`
+          );
+          for (const d of internalDirs) {
+            removeLines.push(`- Cartella interna Antigravity: ${d}`);
+          }
+          removeLines.push(
+            `- Eventuali riferimenti orfani in conversation_summaries.db, agyhub_summaries_proto.pb e overrides`
+          );
+        }
+
+        const untouchedNote =
+          untouchedExternalDirs.length > 0
+            ? `\n\nCartelle repository/workspace che NON verranno toccate:\n` +
+              untouchedExternalDirs.map((d) => `✓ ${d}`).join('\n')
+            : '';
+
+        const detailMsg =
+          `Progetto: ${project.name}\n` +
+          `Project ID: ${project.id}\n` +
+          `Conversazioni: 0 (vuoto)\n\n` +
+          `Verranno rimossi/puliti:\n` +
+          `${removeLines.join('\n')}` +
+          untouchedNote;
+
+        const btnDeleteWithBackup = 'Elimina Progetto (con Backup)';
+        const btnDeleteNoBackup = 'Elimina definitivamente (senza Backup)';
+
+        const choice = await vscode.window.showWarningMessage(
+          `Sei sicuro di voler eliminare il progetto vuoto "${project.name}"?`,
+          { modal: true, detail: detailMsg },
+          btnDeleteWithBackup,
+          btnDeleteNoBackup
+        );
+
+        if (!choice) {
+          return;
+        }
+
+        const createBackup = choice === btnDeleteWithBackup;
+
+        try {
+          const { removedItems, backupPath } =
+            await dataService.deleteEmptyProject(project.id, createBackup);
+          refreshAll();
+
+          const backupInfo = backupPath
+            ? ` (Backup salvato in: ${backupPath})`
+            : '';
+          vscode.window.showInformationMessage(
+            `Progetto "${project.name}" eliminato [${removedItems.join(', ')}]${backupInfo}`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          vscode.window.showErrorMessage(
+            `Errore durante l'eliminazione del progetto: ${msg}`
+          );
+        }
+      }
+    )
+  );
 }
 
 /**

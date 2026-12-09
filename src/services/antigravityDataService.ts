@@ -156,6 +156,14 @@ export class AntigravityDataService {
   }
 
   /**
+   * Restituisce il percorso `~/.gemini/antigravity/projects` dove Antigravity può creare
+   * le sottocartelle di workspace interne dedicate ai singoli progetti.
+   */
+  public getInternalProjectsDir(): string {
+    return path.join(this.getAppDataPath(), 'projects');
+  }
+
+  /**
    * Restituisce il percorso `~/.gemini/antigravity/brain` contenente le sottocartelle
    * delle conversazioni con artefatti, scratch files e `.system_generated/logs/transcript.jsonl`.
    */
@@ -351,6 +359,7 @@ export class AntigravityDataService {
       {
         id: string;
         name: string;
+        configFilePath: string;
         folderUris: string[];
         folderPaths: string[];
         folderPath: string;
@@ -363,6 +372,7 @@ export class AntigravityDataService {
       {
         id: string;
         name: string;
+        configFilePath: string;
         folderUris: string[];
         folderPaths: string[];
         folderPath: string;
@@ -421,7 +431,14 @@ export class AntigravityDataService {
 
           const folderPath = folderPaths.length > 0 ? folderPaths[0] : '';
 
-          map.set(id, { id, name, folderUris, folderPaths, folderPath });
+          map.set(id, {
+            id,
+            name,
+            configFilePath: fullPath,
+            folderUris,
+            folderPaths,
+            folderPath,
+          });
         } catch {
           // Ignora file JSON malformati o non leggibili
         }
@@ -1881,9 +1898,12 @@ print(json.dumps(copied))
    */
   private async scanProjects(): Promise<ProjectInfo[]> {
     const projectsConfigMap = await this.readConfiguredProjectsMap();
-    const allConversations = await this.getConversations();
+    const [allConversations, allConversationsWithSubagents] = await Promise.all([
+      this.getConversations(false),
+      this.getConversations(true),
+    ]);
 
-    // Raggruppa le conversazioni per projectId
+    // Raggruppa le conversazioni visibili per projectId
     const byProjectId = new Map<string, ConversationSummary[]>();
     for (const conv of allConversations) {
       if (conv.projectId && conv.projectId !== 'outside-of-project') {
@@ -1893,12 +1913,25 @@ print(json.dumps(copied))
       }
     }
 
+    // Conta anche eventuali subagenti associati al progetto (indipendentemente da hideSubagentsInRoot)
+    const totalAssociatedByProjectId = new Map<string, number>();
+    for (const conv of allConversationsWithSubagents) {
+      if (conv.projectId && conv.projectId !== 'outside-of-project') {
+        totalAssociatedByProjectId.set(
+          conv.projectId,
+          (totalAssociatedByProjectId.get(conv.projectId) || 0) + 1
+        );
+      }
+    }
+
     const projects: ProjectInfo[] = [];
     const seenFolderPaths = new Set<string>();
 
     // 1. Costruisce i ProjectInfo per i progetti ufficiali di Antigravity configurati in ~/.gemini/config/projects/*.json
     for (const [id, cfg] of projectsConfigMap.entries()) {
       const convs = byProjectId.get(id) || [];
+      const totalAssociated = totalAssociatedByProjectId.get(id) || 0;
+      const isEmpty = convs.length === 0 && totalAssociated === 0;
       const customizationFiles: string[] = [];
       const seenCustFiles = new Set<string>();
       let updatedAt = new Date(0);
@@ -1933,6 +1966,7 @@ print(json.dumps(copied))
       projects.push({
         id,
         name: cfg.name,
+        configFilePath: cfg.configFilePath,
         folderPath: cfg.folderPath,
         folderPaths: cfg.folderPaths,
         folderUris: cfg.folderUris,
@@ -1940,6 +1974,7 @@ print(json.dumps(copied))
         hasAgentsCustomization,
         customizationFiles,
         conversations: convs,
+        isEmpty,
         updatedAt,
       });
     }
@@ -1954,10 +1989,13 @@ print(json.dumps(copied))
       const normalized = this.normalizeFsKey(customPath);
       if (!seenFolderPaths.has(normalized)) {
         seenFolderPaths.add(normalized);
+        const customConvs = byProjectId.get(customPath) || [];
+        const customTotal = totalAssociatedByProjectId.get(customPath) || 0;
         const info = await this.inspectCustomProjectFolder(
           customPath,
           'custom',
-          byProjectId.get(customPath) || []
+          customConvs,
+          customConvs.length === 0 && customTotal === 0
         );
         if (info) {
           projects.push(info);
@@ -2029,7 +2067,8 @@ print(json.dumps(copied))
   private async inspectCustomProjectFolder(
     folderPath: string,
     source: 'scratch' | 'custom',
-    conversations: ConversationSummary[] = []
+    conversations: ConversationSummary[] = [],
+    isEmpty = conversations.length === 0
   ): Promise<ProjectInfo | null> {
     try {
       const stat = await fs.promises.stat(folderPath);
@@ -2055,6 +2094,7 @@ print(json.dumps(copied))
         hasAgentsCustomization,
         customizationFiles,
         conversations,
+        isEmpty,
         updatedAt:
           conversations.length > 0 ? conversations[0].updatedAt : stat.mtime,
       };
@@ -2576,5 +2616,539 @@ print(json.dumps(copied))
       await fs.promises.rm(targetResolved, { recursive: true, force: true });
     }
     this.invalidateCache();
+  }
+
+  /**
+   * Individua le eventuali sottocartelle interne create da Antigravity sotto
+   * `~/.gemini/antigravity/projects/` che appartengono esclusivamente a `project`
+   * (non condivise con nessun altro progetto configurato).
+   *
+   * Garantisce per costruzione che NESSUNA cartella esterna a `~/.gemini/antigravity/projects/`
+   * (es. repository Git dell'utente in `c:\work\git\...`) possa mai essere inclusa.
+   */
+  public getInternalProjectFoldersToRemove(
+    project: ProjectInfo,
+    allProjects: ProjectInfo[]
+  ): string[] {
+    const internalRoot = path.resolve(this.getInternalProjectsDir());
+    const normInternalRootPrefix =
+      this.normalizeFsKey(internalRoot) + path.sep;
+
+    const otherProjectPaths = allProjects
+      .filter((p) => p.id !== project.id)
+      .flatMap((p) => p.folderPaths)
+      .filter((fp) => Boolean(fp))
+      .map((fp) => this.normalizeFsKey(path.resolve(fp)));
+
+    const result: string[] = [];
+    const seen = new Set<string>();
+
+    for (const fp of project.folderPaths) {
+      if (!fp) {
+        continue;
+      }
+      const resolvedFp = path.resolve(fp);
+      const normFp = this.normalizeFsKey(resolvedFp);
+
+      // Deve trovarsi strettamente dentro ~/.gemini/antigravity/projects/<...>
+      if (!normFp.startsWith(normInternalRootPrefix)) {
+        continue;
+      }
+      if (!fs.existsSync(resolvedFp)) {
+        continue;
+      }
+
+      // Verifica che nessun altro progetto punti alla stessa cartella o a una sua sottocartella/cartella padre
+      const isShared = otherProjectPaths.some(
+        (otherNorm) =>
+          otherNorm === normFp ||
+          otherNorm.startsWith(normFp + path.sep) ||
+          normFp.startsWith(otherNorm + path.sep)
+      );
+      if (!isShared && !seen.has(normFp)) {
+        seen.add(normFp);
+        result.push(resolvedFp);
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Crea uno snapshot di backup in `~/.gemini/antigravity/backups/` prima dell'eliminazione
+   * di un progetto vuoto, salvando il file JSON di configurazione (`~/.gemini/config/projects/<uuid>.json`),
+   * eventuali cartelle interne dedicate sotto `~/.gemini/antigravity/projects/` e il `manifest.json`.
+   */
+  public async backupProject(
+    project: ProjectInfo,
+    internalDirs: string[],
+    operationLabel = 'delete_project'
+  ): Promise<string> {
+    const ts = this.formatBackupTimestamp();
+    const rawPrefix = project.id.replace(/[^0-9a-fA-F]/g, '');
+    const shortId = (rawPrefix + '00000000').slice(0, 8).toLowerCase();
+    const backupFolder = path.join(
+      this.getBackupsDir(),
+      `${ts}_${operationLabel}_${shortId}`
+    );
+
+    await fs.promises.mkdir(backupFolder, { recursive: true });
+    const backedUpItems: string[] = [];
+
+    if (project.configFilePath && fs.existsSync(project.configFilePath)) {
+      const dstJson = path.join(
+        backupFolder,
+        `project_${path.basename(project.configFilePath)}`
+      );
+      await fs.promises.copyFile(project.configFilePath, dstJson);
+      backedUpItems.push('project_config');
+    }
+
+    for (const dir of internalDirs) {
+      if (fs.existsSync(dir)) {
+        const dstInternal = path.join(
+          backupFolder,
+          'internal_project_dir',
+          path.basename(dir)
+        );
+        await fs.promises.cp(dir, dstInternal, { recursive: true });
+        if (!backedUpItems.includes('internal_project_dir')) {
+          backedUpItems.push('internal_project_dir');
+        }
+      }
+    }
+
+    const pbPath = path.join(this.getAppDataPath(), 'agyhub_summaries_proto.pb');
+    if (fs.existsSync(pbPath)) {
+      try {
+        await fs.promises.copyFile(
+          pbPath,
+          path.join(backupFolder, 'agyhub_summaries_proto.pb.bak')
+        );
+      } catch {
+        // Ignora errori opzionali sulla copia .bak del file .pb
+      }
+    }
+
+    const manifest = {
+      schema_version: 1,
+      created_at: new Date().toISOString(),
+      operation: operationLabel,
+      title: `Project: ${project.name}`,
+      project_id: project.id,
+      project_name: project.name,
+      folder_uris: project.folderUris,
+      backed_up_items: backedUpItems,
+    };
+    await fs.promises.writeFile(
+      path.join(backupFolder, 'manifest.json'),
+      JSON.stringify(manifest, null, 2),
+      'utf-8'
+    );
+
+    this.invalidateCache();
+    return backupFolder;
+  }
+
+  /**
+   * Elimina un progetto VUOTO (privo di conversazioni e subagenti) e ripulisce tutti i metadati associati:
+   * 1. Verifica su dati freschi da disco che il progetto non abbia conversazioni o subagenti.
+   * 2. Crea opzionalmente uno snapshot di backup in `~/.gemini/antigravity/backups/`.
+   * 3. Per progetti `custom`: rimuove il percorso da `antigravityManager.additionalProjectPaths`.
+   * 4. Per progetti nativi (`antigravity-config`):
+   *    - Rimuove il file JSON in `~/.gemini/config/projects/<uuid>.json`.
+   *    - Rimuove eventuali sottocartelle interne dedicate sotto `~/.gemini/antigravity/projects/`
+   *      (senza MAI toccare cartelle di lavoro/repository esterne dell'utente).
+   *    - Ripulisce eventuali riferimenti residui/orfani al `project_id` in:
+   *      - `~/.gemini/antigravity/antigravity_manager_overrides.json`
+   *      - `~/.gemini/antigravity/conversation_summaries.db` (`conversation_summaries` e `conversations_fts`)
+   *      - `~/.gemini/antigravity/agyhub_summaries_proto.pb`.
+   */
+  public async deleteEmptyProject(
+    projectId: string,
+    createBackup: boolean
+  ): Promise<{ removedItems: string[]; backupPath?: string }> {
+    if (!projectId || projectId === 'outside-of-project') {
+      throw new Error('Impossibile eliminare il contenitore Outside of Project.');
+    }
+
+    this.invalidateCache();
+    const [projects, allConvsWithSubagents] = await Promise.all([
+      this.getProjects(),
+      this.getConversations(true),
+    ]);
+
+    const project = projects.find((p) => p.id === projectId);
+    if (!project) {
+      throw new Error(`Progetto "${projectId}" non trovato.`);
+    }
+
+    const associatedConvs = allConvsWithSubagents.filter(
+      (c) => c.projectId === project.id
+    );
+    if (associatedConvs.length > 0 || project.conversations.length > 0) {
+      const count = Math.max(
+        associatedConvs.length,
+        project.conversations.length
+      );
+      throw new Error(
+        `Il progetto "${project.name}" non è vuoto (${count} conversazioni/subagenti presenti). Sposta o elimina prima le conversazioni.`
+      );
+    }
+
+    const internalDirsToRemove = this.getInternalProjectFoldersToRemove(
+      project,
+      projects
+    );
+
+    let backupPath: string | undefined;
+    if (createBackup) {
+      backupPath = await this.backupProject(
+        project,
+        internalDirsToRemove,
+        'delete_project'
+      );
+    }
+
+    const removedItems: string[] = [];
+
+    // Caso 1: Progetto aggiunto manualmente nelle impostazioni VS Code (`additionalProjectPaths`)
+    if (project.source === 'custom') {
+      const config = vscode.workspace.getConfiguration('antigravityManager');
+      const targetNorm = this.normalizeFsKey(project.folderPath);
+      const currentGlobal = config.get<string[]>('additionalProjectPaths', []);
+      const filtered = currentGlobal.filter(
+        (p) => this.normalizeFsKey(p) !== targetNorm
+      );
+      await config.update(
+        'additionalProjectPaths',
+        filtered,
+        vscode.ConfigurationTarget.Global
+      );
+      removedItems.push('additionalProjectPaths setting');
+    }
+
+    // Caso 2: Progetto nativo Antigravity (`~/.gemini/config/projects/<uuid>.json`)
+    if (project.source === 'antigravity-config') {
+      let configFilePath = project.configFilePath;
+      if (!configFilePath || !fs.existsSync(configFilePath)) {
+        const candidate = path.join(
+          this.getProjectsConfigDir(),
+          `${project.id}.json`
+        );
+        if (fs.existsSync(candidate)) {
+          configFilePath = candidate;
+        }
+      }
+
+      if (configFilePath && fs.existsSync(configFilePath)) {
+        const projectsDirResolved = path.resolve(this.getProjectsConfigDir());
+        const targetJsonResolved = path.resolve(configFilePath);
+        if (
+          this.normalizeFsKey(targetJsonResolved).startsWith(
+            this.normalizeFsKey(projectsDirResolved) + path.sep
+          ) &&
+          path.basename(targetJsonResolved).toLowerCase() !==
+            'outside-of-project.json'
+        ) {
+          await fs.promises.unlink(targetJsonResolved);
+          removedItems.push(`projects/${path.basename(targetJsonResolved)}`);
+        }
+      }
+
+      // Rimozione sicura delle sole eventuali directory interne in ~/.gemini/antigravity/projects/
+      const internalRootResolved = path.resolve(this.getInternalProjectsDir());
+      const normInternalRoot = this.normalizeFsKey(internalRootResolved);
+
+      for (const dir of internalDirsToRemove) {
+        if (fs.existsSync(dir)) {
+          await fs.promises.rm(dir, { recursive: true, force: true });
+          removedItems.push(
+            `antigravity/projects/${path.relative(internalRootResolved, dir).replace(/\\/g, '/')}`
+          );
+
+          // Se la rimozione lascia una sottocartella intermedia vuota (es. projects/git/), la ripulisce fino a internalRoot
+          let parentDir = path.dirname(dir);
+          while (
+            this.normalizeFsKey(parentDir).startsWith(
+              normInternalRoot + path.sep
+            )
+          ) {
+            try {
+              const remaining = await fs.promises.readdir(parentDir);
+              if (remaining.length === 0) {
+                await fs.promises.rmdir(parentDir);
+                parentDir = path.dirname(parentDir);
+              } else {
+                break;
+              }
+            } catch {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Pulizia eventuali mappature residue in antigravity_manager_overrides.json
+    const overrides = await this.readProjectOverrides();
+    let removedOverrides = 0;
+    const pidLower = project.id.toLowerCase();
+    for (const [cidKey, mappedPid] of Object.entries(overrides)) {
+      if (typeof mappedPid === 'string' && mappedPid.toLowerCase() === pidLower) {
+        delete overrides[cidKey];
+        removedOverrides++;
+      }
+    }
+    if (removedOverrides > 0) {
+      await fs.promises.writeFile(
+        this.getProjectOverridesPath(),
+        JSON.stringify(overrides, null, 2),
+        'utf-8'
+      );
+      removedItems.push(`overrides (${removedOverrides})`);
+    }
+
+    // Pulizia eventuali record orfani in conversation_summaries.db e agyhub_summaries_proto.pb
+    if (project.source === 'antigravity-config') {
+      const liveCids = allConvsWithSubagents.map((c) => c.id.toLowerCase());
+      const sumDbPath = path.join(
+        this.getAppDataPath(),
+        'conversation_summaries.db'
+      );
+      const pbPath = path.join(
+        this.getAppDataPath(),
+        'agyhub_summaries_proto.pb'
+      );
+
+      const pyCleanProjectScript = `
+import sqlite3, sys, os, json, re
+
+deleted_pid = sys.argv[1]
+deleted_pid_lower = deleted_pid.lower()
+deleted_pid_bytes_lower = deleted_pid_lower.encode("ascii")
+live_cids = set(c.lower() for c in json.loads(sys.argv[2]))
+overrides = {k.lower(): v for k, v in json.loads(sys.argv[3]).items()}
+sum_db_path = sys.argv[4]
+pb_path = sys.argv[5]
+
+cleaned_stores = []
+
+def read_varint(buf, pos):
+    res = 0
+    shift = 0
+    while pos < len(buf):
+        b = buf[pos]
+        pos += 1
+        res |= (b & 0x7f) << shift
+        if not (b & 0x80):
+            return res, pos
+        shift += 7
+    raise ValueError("Truncated varint")
+
+def encode_varint(val):
+    out = bytearray()
+    while val > 0x7f:
+        out.append((val & 0x7f) | 0x80)
+        val >>= 7
+    out.append(val & 0x7f)
+    return bytes(out)
+
+def parse_proto_fields(buf):
+    pos = 0
+    fields = []
+    n = len(buf)
+    while pos < n:
+        tag, pos = read_varint(buf, pos)
+        if tag == 0:
+            raise ValueError("Invalid tag 0")
+        wt = tag & 7
+        fn = tag >> 3
+        if wt == 0:
+            val, pos = read_varint(buf, pos)
+            fields.append((fn, wt, val))
+        elif wt == 1:
+            if pos + 8 > n:
+                raise ValueError("Truncated wt 1")
+            fields.append((fn, wt, buf[pos:pos+8]))
+            pos += 8
+        elif wt == 2:
+            ln, pos = read_varint(buf, pos)
+            if pos + ln > n:
+                raise ValueError("Truncated wt 2")
+            fields.append((fn, wt, buf[pos:pos+ln]))
+            pos += ln
+        elif wt == 5:
+            if pos + 4 > n:
+                raise ValueError("Truncated wt 5")
+            fields.append((fn, wt, buf[pos:pos+4]))
+            pos += 4
+        else:
+            raise ValueError(f"Unsupported wire type {wt}")
+    return fields
+
+def serialize_proto_fields(fields):
+    out = bytearray()
+    for fn, wt, val in fields:
+        out.extend(encode_varint((fn << 3) | wt))
+        if wt == 0:
+            out.extend(encode_varint(val))
+        elif wt in (1, 5):
+            out.extend(val)
+        elif wt == 2:
+            out.extend(encode_varint(len(val)))
+            out.extend(val)
+    return bytes(out)
+
+def is_workspace_submsg(b):
+    try:
+        f = parse_proto_fields(b)
+        if len(f) >= 2 and f[0][0] == 1 and f[0][1] == 2 and f[1][0] == 2 and f[1][1] == 2:
+            if f[0][2].startswith(b"file:///") and f[1][2].startswith(b"file:///"):
+                return True
+    except Exception:
+        pass
+    return False
+
+def replace_pid_in_proto_blob(blob, old_pid_b_lower, new_pid_b):
+    try:
+        fields = parse_proto_fields(blob)
+    except Exception:
+        return blob
+    new_fields = []
+    drop_ws = (new_pid_b == b"outside-of-project")
+    for fn, wt, val in fields:
+        if wt == 2:
+            val_l = val.lower()
+            if val_l == old_pid_b_lower:
+                new_fields.append((fn, wt, new_pid_b))
+            elif drop_ws and (is_workspace_submsg(val) or (val.startswith(b"file:///") and all(32 <= c <= 126 for c in val))):
+                pass
+            elif old_pid_b_lower in val_l:
+                new_fields.append((fn, wt, replace_pid_in_proto_blob(val, old_pid_b_lower, new_pid_b)))
+            else:
+                new_fields.append((fn, wt, val))
+        else:
+            new_fields.append((fn, wt, val))
+    return serialize_proto_fields(new_fields)
+
+# 1. Pulizia conversation_summaries.db
+if os.path.exists(sum_db_path):
+    try:
+        conn = sqlite3.connect(sum_db_path)
+        rows = conn.execute("SELECT conversation_id, project_id, raw_summary FROM conversation_summaries").fetchall()
+        db_changes = 0
+        for r_cid, r_pid, r_raw in rows:
+            cid_l = (r_cid or "").lower()
+            pid_match = (r_pid or "").lower() == deleted_pid_lower
+            raw_bytes = bytes(r_raw) if r_raw is not None else b""
+            raw_match = bool(raw_bytes and deleted_pid_bytes_lower in raw_bytes.lower())
+            if pid_match or raw_match:
+                if cid_l in live_cids:
+                    fb_pid = overrides.get(cid_l, "outside-of-project")
+                    if fb_pid.lower() == deleted_pid_lower:
+                        fb_pid = "outside-of-project"
+                    new_raw = replace_pid_in_proto_blob(raw_bytes, deleted_pid_bytes_lower, fb_pid.encode("ascii")) if r_raw is not None else None
+                    if fb_pid == "outside-of-project":
+                        conn.execute(
+                            "UPDATE conversation_summaries SET project_id = ?, workspace_uris = '[]', raw_summary = ? WHERE conversation_id = ?",
+                            (fb_pid, new_raw, r_cid)
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE conversation_summaries SET project_id = ?, raw_summary = ? WHERE conversation_id = ?",
+                            (fb_pid, new_raw, r_cid)
+                        )
+                    try:
+                        conn.execute(
+                            "UPDATE conversations_fts SET project = ? WHERE lower(conversation_id) = ?",
+                            (fb_pid, cid_l)
+                        )
+                    except Exception:
+                        pass
+                else:
+                    conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (r_cid,))
+                    try:
+                        conn.execute("DELETE FROM conversations_fts WHERE lower(conversation_id) = ?", (cid_l,))
+                    except Exception:
+                        pass
+                db_changes += 1
+
+        try:
+            fts_rows = conn.execute("SELECT conversation_id FROM conversations_fts WHERE lower(project) = ?", (deleted_pid_lower,)).fetchall()
+            for (fts_cid,) in fts_rows:
+                fc_l = (fts_cid or "").lower()
+                if fc_l in live_cids:
+                    fb_pid = overrides.get(fc_l, "outside-of-project")
+                    if fb_pid.lower() == deleted_pid_lower:
+                        fb_pid = "outside-of-project"
+                    conn.execute("UPDATE conversations_fts SET project = ?, workspace = '' WHERE conversation_id = ?", (fb_pid, fts_cid))
+                else:
+                    conn.execute("DELETE FROM conversations_fts WHERE conversation_id = ?", (fts_cid,))
+                db_changes += 1
+        except Exception:
+            pass
+
+        if db_changes > 0:
+            conn.commit()
+            cleaned_stores.append(f"conversation_summaries.db ({db_changes})")
+        conn.close()
+    except Exception:
+        pass
+
+# 2. Pulizia agyhub_summaries_proto.pb
+uuid_re = re.compile(rb"\\$([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+if os.path.exists(pb_path):
+    try:
+        with open(pb_path, "rb") as f:
+            pb_bytes = f.read()
+        top_fields = parse_proto_fields(pb_bytes)
+        new_top = []
+        pb_changes = 0
+        for fn, wt, val in top_fields:
+            if wt == 2 and deleted_pid_bytes_lower in val.lower():
+                found_uuids = [m.decode("ascii").lower() for m in uuid_re.findall(val)]
+                conv_uuids = [u for u in found_uuids if u != deleted_pid_lower]
+                live_match = next((u for u in conv_uuids if u in live_cids), None)
+                if live_match:
+                    fb_pid = overrides.get(live_match, "outside-of-project")
+                    if fb_pid.lower() == deleted_pid_lower:
+                        fb_pid = "outside-of-project"
+                    new_val = replace_pid_in_proto_blob(val, deleted_pid_bytes_lower, fb_pid.encode("ascii"))
+                    new_top.append((fn, wt, new_val))
+                pb_changes += 1
+            else:
+                new_top.append((fn, wt, val))
+        if pb_changes > 0:
+            with open(pb_path, "wb") as f:
+                f.write(serialize_proto_fields(new_top))
+            cleaned_stores.append(f"agyhub_summaries_proto.pb ({pb_changes})")
+    except Exception:
+        pass
+
+print(json.dumps(cleaned_stores))
+`.trim();
+
+      try {
+        const { stdout } = await execFileAsync('python', [
+          '-c',
+          pyCleanProjectScript,
+          project.id,
+          JSON.stringify(liveCids),
+          JSON.stringify(overrides),
+          sumDbPath,
+          pbPath,
+        ]);
+        const cleanedStores = JSON.parse(stdout.trim()) as string[];
+        for (const s of cleanedStores) {
+          removedItems.push(s);
+        }
+      } catch {
+        // Ignora se Python non è disponibile nel PATH: il file JSON del progetto è già stato rimosso
+      }
+    }
+
+    this.invalidateCache();
+    return { removedItems, backupPath };
   }
 }

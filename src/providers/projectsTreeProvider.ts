@@ -134,10 +134,12 @@ export class ProjectsTreeProvider
         const item = new vscode.TreeItem(
           project.name,
           hasChildren
-            ? vscode.TreeItemCollapsibleState.Expanded
+            ? project.conversations.length > 0
+              ? vscode.TreeItemCollapsibleState.Expanded
+              : vscode.TreeItemCollapsibleState.Collapsed
             : vscode.TreeItemCollapsibleState.None
         );
-        item.contextValue = 'project';
+        item.contextValue = project.isEmpty ? 'projectEmpty' : 'project';
         // Mostra il numero di conversazioni del progetto racchiuso tra parentesi: es. "(16)"
         item.description = `(${project.conversations.length})`;
         const foldersTooltipLine =
@@ -146,16 +148,24 @@ export class ProjectsTreeProvider
               project.folderPaths.map((p) => `  - \`${p}\``).join('\n') +
               '\n'
             : `- **Folder:** \`${project.folderPath || 'N/A'}\`\n`;
+        const configLine = project.configFilePath
+          ? `- **Config File:** \`${project.configFilePath}\`\n`
+          : '';
+        const emptyNote = project.isEmpty
+          ? `\n\n*(Progetto vuoto — puoi eliminarlo con l'icona cestino)*`
+          : '';
         item.tooltip = new vscode.MarkdownString(
           `**📁 ${project.name}**\n\n` +
             `- **Project ID:** \`${project.id}\`\n` +
+            configLine +
             foldersTooltipLine +
             `- **Conversations:** \`(${project.conversations.length})\`\n` +
-            `- **.agents Customizations:** \`${project.customizationFiles.length}\``
+            `- **.agents Customizations:** \`${project.customizationFiles.length}\`` +
+            emptyNote
         );
         // Icona cartella colorata in azzurro/blu per distinguere visivamente i progetti
         item.iconPath = new vscode.ThemeIcon(
-          'folder-opened',
+          project.isEmpty ? 'folder' : 'folder-opened',
           new vscode.ThemeColor('charts.blue')
         );
         return item;

@@ -267,8 +267,12 @@ export class ResourcesTreeProvider
         item.id = `catProj:${element.category}:${element.projectId}`;
         item.contextValue = isGlobalGroup
           ? 'globalCustomizationsGroup'
-          : element.project && element.project.folderPath
-            ? 'project'
+          : element.project
+            ? element.project.isEmpty
+              ? 'projectEmpty'
+              : element.project.folderPath
+                ? 'project'
+                : 'standaloneResourceProject'
             : 'standaloneResourceProject';
         item.description = `(${element.count})`;
 
