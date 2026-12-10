@@ -79,9 +79,8 @@ function extractProjectFromNode(node?: AnyTreeNode): ProjectInfo | undefined {
  * 4. Registrare tutti i comandi utente dichiarati in `package.json`:
  *    - Apertura Webview (`openConversationWebview`)
  *    - Rinomina titolo in `.pbtxt` (`renameConversation`)
- *    - Spostamento / Trapianto tra progetti con backup (`moveConversation`)
+ *    - Spostamento tra progetti con backup (`moveConversation`)
  *    - Eliminazione conversazione con popup modale di conferma e backup (`deleteConversation`)
- *    - Pulizia dei vecchi file `.backup_*` lasciati da `transplant_chat.py` (`cleanupLegacyBackups`)
  *    - Apertura file raw `transcript.jsonl` e `.pbtxt`
  *    - Ricerca full-text globale e gestione cartelle progetto.
  */
@@ -259,9 +258,9 @@ export function activate(context: vscode.ExtensionContext): void {
           return;
         }
         const newTitle = await vscode.window.showInputBox({
-          prompt: `Rinomina la conversazione (${conv.id.slice(0, 8)}) in annotations/${conv.id}.pbtxt`,
+          prompt: `Rename conversation (${conv.id.slice(0, 8)}) in annotations/${conv.id}.pbtxt`,
           value: conv.hasExplicitTitle ? conv.title : '',
-          placeHolder: 'Inserisci il nuovo titolo per la sidebar...',
+          placeHolder: 'Enter the new title for the sidebar...',
         });
         if (!newTitle || !newTitle.trim()) {
           return;
@@ -273,11 +272,11 @@ export function activate(context: vscode.ExtensionContext): void {
         if (ok) {
           refreshAll();
           vscode.window.showInformationMessage(
-            `Titolo aggiornato in: "${newTitle.trim()}"`
+            `Title updated to: "${newTitle.trim()}"`
           );
         } else {
           vscode.window.showErrorMessage(
-            `Impossibile aggiornare il file ${conv.annotationPath}`
+            `Unable to update file ${conv.annotationPath}`
           );
         }
       }
@@ -363,7 +362,7 @@ export function activate(context: vscode.ExtensionContext): void {
     )
   );
 
-  // Comando: Sposta o Trapianta una conversazione in un altro Progetto (con Backup automatico)
+  // Comando: Sposta una conversazione in un altro Progetto (con Backup automatico)
   context.subscriptions.push(
     vscode.commands.registerCommand(
       'antigravityManager.moveConversation',
@@ -378,8 +377,7 @@ export function activate(context: vscode.ExtensionContext): void {
               conversation: c,
             })),
             {
-              placeHolder:
-                'Seleziona la conversazione sorgente da spostare o trapiantare',
+              placeHolder: 'Select the source conversation to move',
             }
           );
           srcConv = picked?.conversation;
@@ -393,235 +391,61 @@ export function activate(context: vscode.ExtensionContext): void {
           .getConfiguration('antigravityManager')
           .get<boolean>('backupBeforeModify', true);
 
-        // 1. Scelta della modalità di spostamento
-        const modePick = await vscode.window.showQuickPick(
-          [
-            {
-              id: 'assign',
-              label: '$(folder-opened) Sposta direttamente in un Progetto (Riassegna Progetto)',
-              description: 'Immediato, non richiede chat sentinella',
-              detail:
-                'Aggiorna conversation_summaries.db, agyhub_summaries_proto.pb e trajectory_metadata_blob nel .db della chat, creando un backup di sicurezza.',
-            },
-            {
-              id: 'transplant',
-              label:
-                '$(beaker) Trapianta in una Conversazione Sentinella (stile transplant_chat.py)',
-              description: 'Copia DB SQLite + cartella brain/ + titolo .pbtxt',
-              detail:
-                'Ideale se hai creato una chat sentinella ("hi") nel progetto target in Antigravity per continuare a chattare nel nuovo workspace.',
-            },
-          ],
-          {
-            placeHolder: `Come vuoi spostare "${srcConv.title}" (${srcConv.projectName || 'Conversations'})?`,
-          }
-        );
+        const projects = await dataService.getProjects();
+        const projectItems = [
+          ...projects
+            .filter((p) => p.id !== srcConv!.projectId)
+            .map((p) => ({
+              label: `$(folder) ${p.name}`,
+              description: `(${p.conversations.length} conversations) • ${p.folderPath || p.id}`,
+              projectId: p.id,
+              projectName: p.name,
+            })),
+          ...(srcConv.projectId !== 'outside-of-project'
+            ? [
+                {
+                  label: '$(comment-multiple) Conversations (Outside of Project)',
+                  description: 'Remove project association',
+                  projectId: 'outside-of-project',
+                  projectName: 'Conversations',
+                },
+              ]
+            : []),
+        ];
 
-        if (!modePick) {
-          return;
-        }
-
-        // MODALITÀ 1: Riassegnazione diretta a un Progetto
-        if (modePick.id === 'assign') {
-          const projects = await dataService.getProjects();
-          const projectItems = [
-            ...projects
-              .filter((p) => p.id !== srcConv!.projectId)
-              .map((p) => ({
-                label: `$(folder) ${p.name}`,
-                description: `(${p.conversations.length} conversazioni) • ${p.folderPath || p.id}`,
-                projectId: p.id,
-                projectName: p.name,
-              })),
-            ...(srcConv.projectId !== 'outside-of-project'
-              ? [
-                  {
-                    label: '$(comment-multiple) Conversations (Outside of Project)',
-                    description: 'Rimuovi associazione progetto',
-                    projectId: 'outside-of-project',
-                    projectName: 'Conversations',
-                  },
-                ]
-              : []),
-          ];
-
-          const targetProj = await vscode.window.showQuickPick(projectItems, {
-            placeHolder: `Seleziona il Progetto di destinazione per "${srcConv.title}"`,
-          });
-
-          if (!targetProj) {
-            return;
-          }
-
-          try {
-            const { backupPath, updatedProtoInPlace, updatedStores } =
-              await dataService.assignConversationToProject(
-                srcConv.id,
-                targetProj.projectId,
-                backupDefault
-              );
-            refreshAll();
-
-            const storesMsg =
-              updatedStores && updatedStores.length > 0
-                ? `Store aggiornati: ${updatedStores.join(', ')}`
-                : updatedProtoInPlace
-                  ? 'agyhub_summaries_proto.pb aggiornato'
-                  : 'override locale salvato';
-            const bkpMsg = backupPath
-              ? ` | Backup: ${path.basename(backupPath)}`
-              : '';
-            vscode.window.showInformationMessage(
-              `Conversazione "${srcConv.title}" spostata in "${targetProj.projectName}" (${storesMsg}${bkpMsg}).`
-            );
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            vscode.window.showErrorMessage(
-              `Errore durante lo spostamento: ${msg}`
-            );
-          }
-          return;
-        }
-
-        // MODALITÀ 2: Trapianto completo in una conversazione sentinella (`transplant_chat.py`)
-        const allConvs = await dataService.getConversations();
-        const candidateTargets = allConvs.filter((c) => c.id !== srcConv!.id);
-
-        if (candidateTargets.length === 0) {
-          vscode.window.showWarningMessage(
-            'Nessun\'altra conversazione trovata come destinazione per il trapianto.'
-          );
-          return;
-        }
-
-        // Ordina mettendo in evidenza le conversazioni con pochi step (tipiche "sentinelle" create con "hi")
-        const dstPick = await vscode.window.showQuickPick(
-          candidateTargets.map((c) => ({
-            label: `${c.stepCount <= 4 ? '🎯 ' : ''}${c.title}`,
-            description: `${c.projectName || 'Conversations'} • (${c.stepCount} steps) • ${dataService.formatRelativeAge(c.updatedAt)}`,
-            detail: `ID: ${c.id} ${c.stepCount <= 4 ? '— Candidata ideale come chat sentinella (pochi step)' : '— Attenzione: il contenuto di questa chat verrà sovrascritto'}`,
-            conversation: c,
-          })),
-          {
-            placeHolder: `Seleziona la conversazione SENTINELLA di destinazione in cui trapiantare "${srcConv.title}"`,
-          }
-        );
-
-        if (!dstPick) {
-          return;
-        }
-
-        const dstConv = dstPick.conversation;
-
-        // Chiede conferma del titolo finale da assegnare alla conversazione trapiantata
-        const finalTitle = await vscode.window.showInputBox({
-          prompt: `Titolo da assegnare alla conversazione nel progetto "${dstConv.projectName || 'Conversations'}"`,
-          value: srcConv.title.replace(/^\(Untitled\)\s*/i, ''),
-          placeHolder: 'Titolo della conversazione trapiantata...',
+        const targetProj = await vscode.window.showQuickPick(projectItems, {
+          placeHolder: `Select the destination Project for "${srcConv.title}"`,
         });
 
-        if (finalTitle === undefined) {
-          return;
-        }
-
-        // Popup modale di conferma prima del trapianto
-        const confirmBtn = 'Esegui Trapianto (con Backup)';
-        const confirm = await vscode.window.showWarningMessage(
-          `Confermi il trapianto di "${srcConv.title}" nella conversazione "${dstConv.title}" (${dstConv.projectName || 'Conversations'})?`,
-          {
-            modal: true,
-            detail:
-              `Sorgente (SRC): ${srcConv.title} [${srcConv.id}]\n` +
-              `Destinazione (DST): ${dstConv.title} [${dstConv.id}] in ${dstConv.projectName || 'Conversations'}\n\n` +
-              `Operazioni che verranno eseguite:\n` +
-              `1. Backup completo di SRC e DST in ~/.gemini/antigravity/backups/\n` +
-              `2. Copia delle tabelle SQLite (steps, gen_metadata, executor_metadata, parent_references, battle_mode_infos)\n` +
-              `3. Copia di tutti gli Artifacts e transcript.jsonl in brain/${dstConv.id}/\n` +
-              `4. Aggiornamento del titolo in annotations/${dstConv.id}.pbtxt`,
-          },
-          confirmBtn
-        );
-
-        if (confirm !== confirmBtn) {
+        if (!targetProj) {
           return;
         }
 
         try {
-          const result = await dataService.transplantConversation(
-            srcConv.id,
-            dstConv.id,
-            finalTitle,
-            true
-          );
+          const { backupPath, updatedProtoInPlace, updatedStores } =
+            await dataService.assignConversationToProject(
+              srcConv.id,
+              targetProj.projectId,
+              backupDefault
+            );
           refreshAll();
 
-          // Chiede se si desidera eliminare la vecchia conversazione sorgente (già salvata nel backup)
-          const deleteSrcBtn = 'Sì, elimina la conversazione sorgente';
-          const keepSrcBtn = 'No, mantieni entrambe';
-          const postChoice = await vscode.window.showInformationMessage(
-            `Trapianto completato in "${dstConv.projectName || 'Conversations'}"! (Tabelle: ${result.copiedTables.join(', ')}; Brain items: ${result.copiedBrainItems}). Vuoi eliminare la conversazione sorgente originale?`,
-            deleteSrcBtn,
-            keepSrcBtn
+          const storesMsg =
+            updatedStores && updatedStores.length > 0
+              ? `Updated stores: ${updatedStores.join(', ')}`
+              : updatedProtoInPlace
+                ? 'agyhub_summaries_proto.pb updated'
+                : 'local override saved';
+          const bkpMsg = backupPath
+            ? ` | Backup: ${path.basename(backupPath)}`
+            : '';
+          vscode.window.showInformationMessage(
+            `Conversation "${srcConv.title}" moved to "${targetProj.projectName}" (${storesMsg}${bkpMsg}).`
           );
-
-          if (postChoice === deleteSrcBtn) {
-            await dataService.deleteConversation(
-              srcConv.id,
-              false,
-              srcConv.subagents.map((s) => s.id)
-            );
-            refreshAll();
-            vscode.window.showInformationMessage(
-              `Conversazione sorgente "${srcConv.title}" rimossa. Backup disponibile in: ${result.backupPath}`
-            );
-          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           vscode.window.showErrorMessage(
-            `Errore durante il trapianto della conversazione: ${msg}`
-          );
-        }
-      }
-    )
-  );
-
-  // Comando: Individua e pulisce i vecchi file `.db.backup_*` in conversations/ e `*_backup_*` in brain/
-  context.subscriptions.push(
-    vscode.commands.registerCommand(
-      'antigravityManager.cleanupLegacyBackups',
-      async () => {
-        const { dbBackups, brainBackups } =
-          await dataService.findLegacyBackups();
-        const allLegacy = [...dbBackups, ...brainBackups];
-
-        if (allLegacy.length === 0) {
-          vscode.window.showInformationMessage(
-            'Nessun file di backup legacy (.db.backup_* o brain/*_backup_*) trovato in conversations/ o brain/.'
-          );
-          return;
-        }
-
-        const listText = allLegacy
-          .map((p) => `• ${path.basename(path.dirname(p))}/${path.basename(p)}`)
-          .join('\n');
-
-        const btnConfirm = `Elimina ${allLegacy.length} backup legacy`;
-        const choice = await vscode.window.showWarningMessage(
-          `Trovati ${allLegacy.length} backup legacy creati da transplant_chat.py in conversations/ e brain/. Vuoi eliminarli?`,
-          {
-            modal: true,
-            detail:
-              `Questi file contengono solo le chat "sentinella" vuote salvate prima dei vecchi trapianti:\n\n` +
-              `${listText}`,
-          },
-          btnConfirm
-        );
-
-        if (choice === btnConfirm) {
-          const count = await dataService.removeLegacyBackups(allLegacy);
-          refreshAll();
-          vscode.window.showInformationMessage(
-            `Rimossi con successo ${count} backup legacy da conversations/ e brain/.`
+            `Error while moving conversation: ${msg}`
           );
         }
       }

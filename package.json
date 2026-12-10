@@ -96,7 +96,7 @@
       },
       {
         "command": "antigravityManager.moveConversation",
-        "title": "Move / Transplant Conversation to Project...",
+        "title": "Move Conversation to Project...",
         "category": "Antigravity",
         "icon": "$(arrow-swap)"
       },
@@ -105,12 +105,6 @@
         "title": "Delete Conversation...",
         "category": "Antigravity",
         "icon": "$(trash)"
-      },
-      {
-        "command": "antigravityManager.cleanupLegacyBackups",
-        "title": "Clean Up Legacy Backup Files (.backup_*)",
-        "category": "Antigravity",
-        "icon": "$(clear-all)"
       },
       {
         "command": "antigravityManager.openTranscriptFile",
@@ -171,11 +165,6 @@
           "command": "antigravityManager.refreshProjects",
           "when": "view == antigravityProjects",
           "group": "navigation@3"
-        },
-        {
-          "command": "antigravityManager.cleanupLegacyBackups",
-          "when": "view == antigravityProjects",
-          "group": "1_maintenance@1"
         },
         {
           "command": "antigravityManager.groupResourcesByProject",
